@@ -727,7 +727,9 @@ export interface paths {
         post: {
             parameters: {
                 query?: never;
-                header?: never;
+                header: {
+                    "X-Idempotency-Key": components["parameters"]["IdempotencyKey"];
+                };
                 path?: never;
                 cookie?: never;
             };
@@ -819,7 +821,9 @@ export interface paths {
         post: {
             parameters: {
                 query?: never;
-                header?: never;
+                header: {
+                    "X-Idempotency-Key": components["parameters"]["IdempotencyKey"];
+                };
                 path?: never;
                 cookie?: never;
             };

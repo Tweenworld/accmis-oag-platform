@@ -13,3 +13,5 @@ UpdateMdfile.md
 ACCMIS_Full_Untruncated_Agent_PRD_v6.pdf
 ACCMIS_Principal_CrossDomain_Agent_PRD_v8.pdf
 repo_structure.txt
+
+*.tsbuildinfo

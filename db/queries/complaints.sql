@@ -41,18 +41,28 @@ SELECT
     c.current_state,
     c.master_docket_id,
     c.cluster_type,
-    (1 - (hf.narrative_embedding <=> $1::vector))::float8 AS semantic_similarity
+    COALESCE((1 - (hf.narrative_embedding <=> sqlc.narg('narrative_embedding')::vector))::float8, 0.0) AS semantic_similarity
 FROM complaints c
 JOIN help_forms hf ON c.help_form_id = hf.help_form_id
 LEFT JOIN advocates a ON c.primary_advocate_id = a.advocate_id
-WHERE (c.primary_advocate_id = sqlc.narg('advocate_id') OR a.law_firm_reg_no = sqlc.narg('law_firm_reg_no'))
-  AND c.created_at >= NOW() - INTERVAL '30 days'
-  AND hf.narrative_embedding IS NOT NULL
-  AND (1 - (hf.narrative_embedding <=> $1::vector)) > 0.82
+WHERE c.created_at >= NOW() - INTERVAL '30 days'
+  AND (
+      (
+          hf.complainant_id_hash = sqlc.arg('complainant_id_hash')::varchar(64)
+          AND c.primary_advocate_id = sqlc.narg('advocate_id')
+      )
+      OR (
+          (c.primary_advocate_id = sqlc.narg('advocate_id') OR a.law_firm_reg_no = sqlc.narg('law_firm_reg_no'))
+          AND hf.narrative_embedding IS NOT NULL
+          AND sqlc.narg('narrative_embedding')::vector IS NOT NULL
+          AND (1 - (hf.narrative_embedding <=> sqlc.narg('narrative_embedding')::vector)) > 0.82
+      )
+  )
 ORDER BY semantic_similarity DESC;
 
 -- name: SearchAdvocatesFuzzy :many
 -- Bilingual trigram fuzzy search across name, law firm, town & building
+-- Pair with SET LOCAL pg_trgm.word_similarity_threshold = 0.30 in the calling transaction.
 SELECT
     advocate_id,
     p105_roll_number,
@@ -69,10 +79,7 @@ SELECT
         full_name || ' ' || COALESCE(law_firm_name, '') || ' ' || COALESCE(office_town, '') || ' ' || COALESCE(office_building, '')
     )::float8 AS match_score
 FROM advocates
-WHERE word_similarity(
-        $1::text,
-        full_name || ' ' || COALESCE(law_firm_name, '') || ' ' || COALESCE(office_town, '') || ' ' || COALESCE(office_building, '')
-    ) >= 0.30
+WHERE $1::text <% (full_name || ' ' || COALESCE(law_firm_name, '') || ' ' || COALESCE(office_town, '') || ' ' || COALESCE(office_building, ''))
 ORDER BY match_score DESC, full_name ASC
 LIMIT 15;
 

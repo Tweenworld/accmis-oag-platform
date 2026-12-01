@@ -17,8 +17,10 @@ complaint_stats AS (
             )
         ) AS active_running_files,
 
-        -- KPI 3: Registered Statutory Complaints (distinct files, never double-counted)
-        COUNT(*) AS total_registered_complaints,
+        -- KPI 3: Registered Statutory Complaints (distinct files, excluding STAGED/LEGACY_STAGED)
+        COUNT(*) FILTER (
+            WHERE current_state NOT IN ('STAGED', 'LEGACY_STAGED')
+        ) AS total_registered_complaints,
 
         -- KPI 6: IHADR Referrals & Outcomes (79 referred: 21 settled, 58 escalated)
         COUNT(*) FILTER (
@@ -52,7 +54,7 @@ complaint_stats AS (
         COUNT(*) FILTER (WHERE current_state = 'DT_ACQUITTED') AS dt_disposed_acquitted,
 
         -- Goodhart's Law Quality Counter-Balance (R31)
-        ROUND(AVG(complainant_csat_score)::NUMERIC, 2) AS avg_citizen_csat_score
+        ROUND(AVG(complainant_csat_score)::NUMERIC, 2)::NUMERIC(5,2) AS avg_citizen_csat_score
     FROM complaints
 ),
 walkin_stats AS (
@@ -96,12 +98,12 @@ outreach_stats AS (
     SELECT
         -- KPI 12, 13 & 14: KSL / Law School Outreach Lectures (2 events, 1,330 students)
         COUNT(*) AS outreach_events_count,
-        COALESCE(SUM(attendee_count), 0) AS outreach_students_reached
+        COALESCE(SUM(attendee_count), 0)::BIGINT AS outreach_students_reached
     FROM outreach_events
 )
 SELECT
     1 AS singleton_id,
-    NOW() AS computed_at,
+    NOW()::TIMESTAMPTZ AS computed_at,
     cs.active_running_files,
     ws.walkin_counter_logs,
     ws.total_help_forms_received,
@@ -160,7 +162,7 @@ SELECT
     kc.county_code,
     kc.county_name,
     kc.office_region_id,
-    COUNT(c.complaint_id) AS raw_complaint_count,
+    COUNT(DISTINCT c.complaint_id) AS raw_complaint_count,
     COALESCE(SUM(rle.kes_equivalent) FILTER (
         WHERE rle.entry_type = 'INSTALLMENT_VERIFIED' AND rle.complainant_confirmed_at IS NOT NULL
     ), 0.00)::NUMERIC(15,2) AS raw_recovered_kes
@@ -174,7 +176,7 @@ ORDER BY kc.county_code ASC;
 -- Strictly court/tribunal volume & disposition metrics only — zero advocate/citizen PII or ACC/ refs
 CREATE OR REPLACE VIEW v_oag_lcms_court_stats_export AS
 SELECT
-    computed_at AS snapshot_timestamp,
+    computed_at::TIMESTAMPTZ AS snapshot_timestamp,
     dt_filings_count AS tribunal_filings_total,
     dt_total_dispositions AS tribunal_dispositions_total,
     dt_disposed_settled AS dispositions_settled,

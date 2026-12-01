@@ -5,6 +5,10 @@ networks:
   accmis_data_net:
     driver: bridge
     internal: true
+  # Dedicated internal AI bus network — isolates ai-voice-python from postgres completely
+  accmis_ai_net:
+    driver: bridge
+    internal: true
   # Edge network for Kong API Gateway, Keycloak SSO, and Next.js Frontend
   accmis_edge_net:
     driver: bridge
@@ -14,7 +18,6 @@ volumes:
   valkey_data:
   nats_data:
   seaweed_data:
-  openbao_data:
   ai_models_cache:
 
 services:
@@ -57,6 +60,7 @@ services:
     restart: unless-stopped
     networks:
       - accmis_data_net
+      - accmis_ai_net
     command: ["-js", "-sd", "/data", "-m", "8222"]
     volumes:
       - nats_data:/data
@@ -90,11 +94,10 @@ services:
       - accmis_data_net
     cap_add:
       - IPC_LOCK
+    # Dev-mode OpenBao stores keys in memory; keys reset when the container is recreated.
     environment:
       BAO_DEV_ROOT_TOKEN_ID: ${OPENBAO_ROOT_TOKEN:-dev_openbao_sovereign_token}
       BAO_DEV_LISTEN_ADDRESS: "0.0.0.0:8200"
-    volumes:
-      - openbao_data:/openbao/file
 
   # 2. DURABLE WORKFLOW ENGINE & ZERO-TRUST IAM / ABAC
   temporal:
@@ -143,7 +146,7 @@ services:
       - accmis_data_net
     command: ["run", "--server", "--addr=0.0.0.0:8181", "/policies"]
     volumes:
-      - ./infra/opa:/policies:ro==
+      - ./infra/opa:/policies:ro
   # 3. POLYGLOT APPLICATION SERVICES (RUST VAULT, GO CONTROL PLANE, PYTHON AI)
   crypto-vault-rust:
     build:
@@ -219,16 +222,16 @@ services:
       RUST_VAULT_GRPC_ADDR: "crypto-vault-rust:50051"
       TEMPORAL_HOST_PORT: "temporal:7233"
       SMTP_HOST: "mailpit:1025"
-      IMAP_HOST: "mailpit:1143"
+      MAILPIT_API_URL: "http://mailpit:8025/api/v1"
 
-  # Sovereign Air-Gapped AI Worker — ZERO DB credentials, ZERO external internet access
+  # Sovereign Air-Gapped AI Worker — ZERO DB credentials, ZERO external internet access, isolated from postgres
   ai-voice-python:
     build:
       context: ./services/ai-voice-python
       dockerfile: Dockerfile
     restart: unless-stopped
     networks:
-      - accmis_data_net
+      - accmis_ai_net
     depends_on:
       nats:
         condition: service_healthy

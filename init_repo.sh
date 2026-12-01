@@ -3,7 +3,7 @@
 # Creates the entire accmis-oag-platform directory structure and empty starter files.
 
 if [ "$(basename "$PWD")" != "accmis-oag-platform" ]; then
-  mkdir -p accmis-oag-platform && cd accmis-oag-platform
+  mkdir -p accmis-oag-platform && cd accmis-oag-platform || exit 1
 fi
 [ -d .git ] || git init && \
 mkdir -p \

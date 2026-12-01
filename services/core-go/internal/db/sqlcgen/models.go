@@ -9,7 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/pgvector/pgvector-go"
+	pgvector_go "github.com/pgvector/pgvector-go"
 	"github.com/shopspring/decimal"
 )
 
@@ -158,25 +158,25 @@ type EvidenceObject struct {
 }
 
 type HelpForm struct {
-	HelpFormID                 uuid.UUID       `json:"help_form_id"`
-	IntakeChannel              string          `json:"intake_channel"`
-	OfficeRegionID             string          `json:"office_region_id"`
-	CountyCode                 pgtype.Int4     `json:"county_code"`
-	HudumaCentreCode           pgtype.Text     `json:"huduma_centre_code"`
-	ComplainantIDHash          string          `json:"complainant_id_hash"`
-	ComplainantPiiEnc          []byte          `json:"complainant_pii_enc"`
-	IsWhistleblowerProtected   bool            `json:"is_whistleblower_protected"`
-	WhistleblowerToken         pgtype.Text     `json:"whistleblower_token"`
-	IsPauperisWaiverApproved   bool            `json:"is_pauperis_waiver_approved"`
-	EcitizenWaiverVoucher      pgtype.Text     `json:"ecitizen_waiver_voucher"`
-	IsVexatiousFlagged         bool            `json:"is_vexatious_flagged"`
-	CrisisFlag                 string          `json:"crisis_flag"`
-	NarrativeText              string          `json:"narrative_text"`
-	NarrativeLanguage          string          `json:"narrative_language"`
-	NarrativeEmbedding         pgvector.Vector `json:"narrative_embedding"`
-	CitizenReadbackConfirmedAt *time.Time      `json:"citizen_readback_confirmed_at"`
-	ConvertedToComplaint       bool            `json:"converted_to_complaint"`
-	CreatedAt                  time.Time       `json:"created_at"`
+	HelpFormID                 uuid.UUID           `json:"help_form_id"`
+	IntakeChannel              string              `json:"intake_channel"`
+	OfficeRegionID             string              `json:"office_region_id"`
+	CountyCode                 pgtype.Int4         `json:"county_code"`
+	HudumaCentreCode           pgtype.Text         `json:"huduma_centre_code"`
+	ComplainantIDHash          string              `json:"complainant_id_hash"`
+	ComplainantPiiEnc          []byte              `json:"complainant_pii_enc"`
+	IsWhistleblowerProtected   bool                `json:"is_whistleblower_protected"`
+	WhistleblowerToken         pgtype.Text         `json:"whistleblower_token"`
+	IsPauperisWaiverApproved   bool                `json:"is_pauperis_waiver_approved"`
+	EcitizenWaiverVoucher      pgtype.Text         `json:"ecitizen_waiver_voucher"`
+	IsVexatiousFlagged         bool                `json:"is_vexatious_flagged"`
+	CrisisFlag                 string              `json:"crisis_flag"`
+	NarrativeText              string              `json:"narrative_text"`
+	NarrativeLanguage          string              `json:"narrative_language"`
+	NarrativeEmbedding         *pgvector_go.Vector `json:"narrative_embedding"`
+	CitizenReadbackConfirmedAt *time.Time          `json:"citizen_readback_confirmed_at"`
+	ConvertedToComplaint       bool                `json:"converted_to_complaint"`
+	CreatedAt                  time.Time           `json:"created_at"`
 }
 
 type IhadrMediationNote struct {
@@ -198,7 +198,7 @@ type KenyaCounty struct {
 
 type MvQuarterlyAccScorecard struct {
 	SingletonID               int32           `json:"singleton_id"`
-	ComputedAt                interface{}     `json:"computed_at"`
+	ComputedAt                time.Time       `json:"computed_at"`
 	ActiveRunningFiles        int64           `json:"active_running_files"`
 	WalkinCounterLogs         int64           `json:"walkin_counter_logs"`
 	TotalHelpFormsReceived    int64           `json:"total_help_forms_received"`
@@ -221,8 +221,8 @@ type MvQuarterlyAccScorecard struct {
 	ActiveSuspensionsCount    int64           `json:"active_suspensions_count"`
 	ActiveStrikeoffsCount     int64           `json:"active_strikeoffs_count"`
 	OutreachEventsCount       int64           `json:"outreach_events_count"`
-	OutreachStudentsReached   interface{}     `json:"outreach_students_reached"`
-	AvgCitizenCsatScore       pgtype.Numeric  `json:"avg_citizen_csat_score"`
+	OutreachStudentsReached   int64           `json:"outreach_students_reached"`
+	AvgCitizenCsatScore       decimal.Decimal `json:"avg_citizen_csat_score"`
 }
 
 type NotificationServiceLog struct {
@@ -317,16 +317,16 @@ type VCountyRawDistribution struct {
 }
 
 type VOagLcmsCourtStatsExport struct {
-	SnapshotTimestamp         interface{} `json:"snapshot_timestamp"`
-	TribunalFilingsTotal      int64       `json:"tribunal_filings_total"`
-	TribunalDispositionsTotal int64       `json:"tribunal_dispositions_total"`
-	DispositionsSettled       int64       `json:"dispositions_settled"`
-	DispositionsConvicted     int64       `json:"dispositions_convicted"`
-	DispositionsWithdrawn     int64       `json:"dispositions_withdrawn"`
-	DispositionsAbated        int64       `json:"dispositions_abated"`
-	DispositionsAcquitted     int64       `json:"dispositions_acquitted"`
-	EnforcedSuspensionsTotal  int64       `json:"enforced_suspensions_total"`
-	EnforcedStrikeoffsTotal   int64       `json:"enforced_strikeoffs_total"`
+	SnapshotTimestamp         time.Time `json:"snapshot_timestamp"`
+	TribunalFilingsTotal      int64     `json:"tribunal_filings_total"`
+	TribunalDispositionsTotal int64     `json:"tribunal_dispositions_total"`
+	DispositionsSettled       int64     `json:"dispositions_settled"`
+	DispositionsConvicted     int64     `json:"dispositions_convicted"`
+	DispositionsWithdrawn     int64     `json:"dispositions_withdrawn"`
+	DispositionsAbated        int64     `json:"dispositions_abated"`
+	DispositionsAcquitted     int64     `json:"dispositions_acquitted"`
+	EnforcedSuspensionsTotal  int64     `json:"enforced_suspensions_total"`
+	EnforcedStrikeoffsTotal   int64     `json:"enforced_strikeoffs_total"`
 }
 
 type VSoppecCategoryBreakdown struct {

@@ -15,7 +15,7 @@ PG_EXEC := $(COMPOSE) exec -T -e PGPASSWORD=$${POSTGRES_SUPERUSER_PASSWORD:-dev_
         verify-offline-ai verify-zero-db-coupling
 
 help: ## Show all sovereign platform commands
-	@awk 'BEGIN {FS = ":.*##"; printf "\n\033[1mACCMIS Sovereign Platform Commands:\033[0m\n"} /^[a-zA-Z_-]+:.*?##/ { printf "  \033[36m%-24s\033[0m %s\n", $$1, $$2 }' $(MAKEFILE_LIST)==
+	@awk 'BEGIN {FS = ":.*##"; printf "\n\033[1mACCMIS Sovereign Platform Commands:\033[0m\n"} /^[a-zA-Z_-]+:.*?##/ { printf "  \033[36m%-24s\033[0m %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
 
 # 1. INFRASTRUCTURE & SERVICE LIFECYCLE
 
@@ -35,12 +35,22 @@ logs: ## Tail logs across Go, Rust, Python, and Next.js services
 ps: ## Display running container health status
 	$(COMPOSE) ps
 
-init-infra: ## Bootstrap Keycloak DB, OpenBao KMS Transit keys, and SeaweedFS WORM bucket
+init-infra: ## Bootstrap Keycloak DB, app role password, OpenBao KMS Transit keys, and SeaweedFS WORM bucket
 	@echo "==> Waiting for PostgreSQL 18.7 readiness..."
-	@until $(COMPOSE) exec -T postgres pg_isready -U postgres -d accmis_sovereign >/dev/null 2>&1; do sleep 1; done
+	@retries=30; last_err=""; \
+	until last_err=$$($(COMPOSE) exec -T postgres pg_isready -U postgres -d accmis_sovereign 2>&1); do \
+		retries=$$((retries - 1)); \
+		if [ $$retries -le 0 ]; then \
+			echo "ERROR: PostgreSQL 18.7 not ready after 30s: $$last_err" >&2; \
+			exit 1; \
+		fi; \
+		sleep 1; \
+	done
 	@echo "==> Ensuring keycloak_iam database exists..."
-	@$(COMPOSE) exec -T postgres psql -U postgres -tc "SELECT 1 FROM pg_database WHERE datname = 'keycloak_iam'" | grep -q 1 || \
-		$(COMPOSE) exec -T postgres psql -U postgres -c "CREATE DATABASE keycloak_iam;"
+	@$(PG_EXEC) -tc "SELECT 1 FROM pg_database WHERE datname = 'keycloak_iam'" | grep -q 1 || \
+		$(PG_EXEC) -c "CREATE DATABASE keycloak_iam;"
+	@echo "==> Provisioning accmis_app_user password from APP_DB_PASSWORD..."
+	@$(PG_EXEC) -v app_pw="$${APP_DB_PASSWORD:-dev_app_rls_secret}" -c "ALTER ROLE accmis_app_user WITH PASSWORD :'app_pw';"
 	@if [ -f ./infra/openbao/init-kms.sh ]; then \
 		echo "==> Initializing OpenBao Transit KMS & PQC keys..."; \
 		bash ./infra/openbao/init-kms.sh; \
@@ -50,9 +60,9 @@ init-infra: ## Bootstrap Keycloak DB, OpenBao KMS Transit keys, and SeaweedFS WO
 
 migrate: ## Apply PostgreSQL 18.7 kernel DDL migrations & quarterly KPI materialized views
 	@echo "==> Applying PostgreSQL 18.7 migrations (uuidv7, WITHOUT OVERLAPS, FORCE RLS)..."
-	@for f in $$(ls -1 db/migrations/*.sql | sort); do \
+	@set -euo pipefail; for f in $$(ls -1 db/migrations/*.sql | sort); do \
 		echo "    -> Executing $$f"; \
-		cat "$$f" | $(PG_EXEC); \
+		cat "$$f" | $(PG_EXEC) || exit 1; \
 	done
 
 seed: ## Load Kenyan baseline data (47 counties, 13 SOPPEC codes, Q1 KPIs, DTC sanctions)
@@ -123,18 +133,29 @@ test-invariants: ## Execute all 14 mandatory CI Architecture Fitness Functions (
 	@echo "==> Running 14 CI Architecture Fitness Functions..."
 	cd tests && GOEXPERIMENT=runtimesecret,goroutineleakprofile go test -v -race -count=1 -run Test ./...
 
-test-temporal: ## Execute Temporal v1.32.2 time-travel workflow tests (14d s.53, IHADR, CoGS)
+test-temporal: ## Execute Temporal time-travel workflow tests (14d s.53, IHADR, CoGS)
 	@echo "==> Running Temporal deterministic workflow time-travel suite..."
-	cd services/core-go && go test -v -race ./internal/workflows/...
+	@out=$$(cd tests && go test -v -race -run TestTemporal ./...); echo "$$out"; \
+	if echo "$$out" | grep -q "testing: warning: no tests to run"; then exit 1; fi
 
-verify-offline-ai: ## Assert HF_HUB_OFFLINE=1 & zero outbound internet egress in ai-voice-python
+verify-offline-ai: ## Assert HF_HUB_OFFLINE=1 & internal-only network isolation in ai-voice-python
 	@echo "==> Verifying sovereign air-gapped AI worker isolation..."
 	@$(COMPOSE) exec -T ai-voice-python env | grep -q "HF_HUB_OFFLINE=1"
+	@cid=$$($(COMPOSE) ps -q ai-voice-python); \
+	test -n "$$cid" || { echo "ERROR: ai-voice-python container is not running" >&2; exit 1; }; \
+	for net in $$(docker inspect -f '{{range $$k, $$v := .NetworkSettings.Networks}}{{$$k}} {{end}}' "$$cid"); do \
+		internal=$$(docker network inspect -f '{{.Internal}}' "$$net"); \
+		test "$$internal" = "true" || { echo "ERROR: ai-voice-python attached to non-internal network $$net" >&2; exit 1; }; \
+	done
 
 verify-zero-db-coupling: ## Assert TCP 5432 is unreachable from edge & AI containers
 	@echo "==> Verifying kernel TCP 5432 firewall isolation..."
-	@! $(COMPOSE) exec -T kong bash -c "timeout 2 bash -c 'cat < /dev/null > /dev/tcp/postgres/5432'" 2>/dev/null
-	@! $(COMPOSE) exec -T ai-voice-python python -c "import socket; socket.create_connection(('postgres', 5432), 2)" 2>/dev/null
+	@$(COMPOSE) exec -T kong sh -c "command -v bash >/dev/null" || { echo "ERROR: kong container or bash unavailable" >&2; exit 1; }
+	@res=$$($(COMPOSE) exec -T kong bash -c "if timeout 2 bash -c 'cat < /dev/null > /dev/tcp/postgres/5432' 2>/dev/null; then echo REACHABLE; else echo ISOLATED; fi"); \
+	test "$$res" = "ISOLATED" || { echo "ERROR: kong reached postgres:5432 ($$res)" >&2; exit 1; }
+	@$(COMPOSE) exec -T ai-voice-python sh -c "command -v python >/dev/null" || { echo "ERROR: ai-voice-python container or python unavailable" >&2; exit 1; }
+	@res=$$($(COMPOSE) exec -T ai-voice-python python -c "import socket; s=socket.socket(); s.settimeout(2); print('REACHABLE' if s.connect_ex(('postgres', 5432))==0 else 'ISOLATED')"); \
+	test "$$res" = "ISOLATED" || { echo "ERROR: ai-voice-python reached postgres:5432 ($$res)" >&2; exit 1; }
 	@echo "==> PASS: Zero direct DB coupling verified."
 
 test-all: verify-zero-db-coupling verify-offline-ai test-temporal test-invariants ## Run full sovereign CI gate suite

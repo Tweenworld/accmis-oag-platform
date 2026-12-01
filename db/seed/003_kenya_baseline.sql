@@ -58,9 +58,10 @@ INSERT INTO statutory_rules_bitemporal (rule_code, valid_period, rule_value, gaz
     ('S53_RESPONSE_WINDOW_DAYS', '[2015-01-01,)', '{"days": 14, "auto_append_soppec": "NO_ACC_RESPONSE"}'::jsonb, 'Advocates Act Cap 16 s.53', 'commissioner_chair'),
     ('LIMITATION_PERIOD_YEARS',  '[2015-01-01,)', '{"years": 6, "fraud_concealment_exception": true}'::jsonb, 'Limitation of Actions Act Cap 22 s.4 & s.26', 'commissioner_chair'),
     ('COMMISSION_QUORUM_MIN',    '[2015-01-01,)', '{"min_commissioners": 3}'::jsonb, 'Advocates Act Cap 16 s.53(2)', 'commissioner_chair'),
-    ('DT_MAX_FINE_KES',          '[2015-01-01, 2024-06-30)', '{"max_fine_kes": "1000000.00"}'::jsonb, 'Statute Law (Misc. Amendments) Act 2014', 'commissioner_chair'),
+    ('DT_MAX_FINE_KES',          '[2015-01-01, 2024-07-01)', '{"max_fine_kes": "1000000.00"}'::jsonb, 'Statute Law (Misc. Amendments) Act 2014', 'commissioner_chair'),
     ('DT_MAX_FINE_KES',          '[2024-07-01,)', '{"max_fine_kes": "5000000.00"}'::jsonb, 'Legal Notice No. 112 of 2024', 'commissioner_chair'),
-    ('COGS_APPLICATION_FEE_KES', '[2020-01-01,)', '{"fee_kes": "1000.00", "validity_days": 90}'::jsonb, 'OAG Treasury Fee Schedule 2020', 'commissioner_chair');
+    ('COGS_APPLICATION_FEE_KES', '[2020-01-01,)', '{"fee_kes": "1000.00", "validity_days": 90}'::jsonb, 'OAG Treasury Fee Schedule 2020', 'commissioner_chair')
+ON CONFLICT DO NOTHING;
 
 -- 3. STAFF OFFICERS ACROSS ROLES & REGIONAL OFFICES 
 INSERT INTO staff_officers (officer_id, keycloak_sub, staff_number, full_name, role_code, office_region_id, active_trauma_cases_count, max_trauma_cap) VALUES
@@ -71,7 +72,8 @@ INSERT INTO staff_officers (officer_id, keycloak_sub, staff_number, full_name, r
     ('11111111-1111-7111-8111-000000000005', 'sub-mediator-otieno',   'OAG-MD-003',  'Peter Otieno Odhiambo',   'MEDIATOR',     'NAIROBI_HQ',  2, 5),
     ('11111111-1111-7111-8111-000000000006', 'sub-supervisor-mutua',  'OAG-SUP-002', 'Samuel Mutua Musyoka',    'SUPERVISOR',   'NAIROBI_HQ',  1, 5),
     ('11111111-1111-7111-8111-000000000007', 'sub-comm-chair',        'OAG-COM-001', 'Hon. Beatrice Chepkoech', 'COMMISSIONER', 'NAIROBI_HQ',  0, 5),
-    ('11111111-1111-7111-8111-000000000008', 'sub-auditor-oag',       'OAG-AUD-001', 'Kenneth Kiprop Rotich',   'AUDITOR',      'NAIROBI_HQ',  0, 5);
+    ('11111111-1111-7111-8111-000000000008', 'sub-auditor-oag',       'OAG-AUD-001', 'Kenneth Kiprop Rotich',   'AUDITOR',      'NAIROBI_HQ',  0, 5)
+ON CONFLICT (officer_id) DO NOTHING;
 
 -- 4. ADVOCATES ROLL & DISCIPLINARY TRIBUNAL SANCTIONS (DTC 134/19, DTC 22/20, etc.)
 INSERT INTO advocates (advocate_id, p105_roll_number, full_name, law_firm_reg_no, law_firm_name, office_town, office_building, county_code, registered_email, registered_phone, lsk_practising_status, is_vip_public_figure) VALUES
@@ -81,7 +83,8 @@ INSERT INTO advocates (advocate_id, p105_roll_number, full_name, law_firm_reg_no
     ('22222222-2222-7222-8222-000000000004', 'P.105/16205/21', 'Mercy Chebet Koech',        'LF-2021-1104', 'Koech & Kiprono Advocates',        'Eldoret', 'KVDA Plaza, 5th Floor',           27, 'mkoech@law-ke.example',      '+254722100004', 'SUSPENDED',  FALSE),
     ('22222222-2222-7222-8222-000000000005', 'P.105/09412/12', 'Victor Mwenda Gitonga',     'LF-2012-0088', 'Gitonga, Wambui & Co. Advocates',  'Nairobi', 'Hughes Building, 6th Floor',      47, 'vgitonga@law-ke.example',    '+254722100005', 'ACTIVE',     FALSE),
     ('22222222-2222-7222-8222-000000000006', 'P.105/13088/17', 'Zainab Abdullahi Mohamed',  'LF-2017-0533', 'Mohamed & Barasa Advocates',       'Mombasa', 'Ambalal House, 8th Floor',        1,  'zmohamed@law-ke.example',    '+254722100006', 'ACTIVE',     FALSE),
-    ('22222222-2222-7222-8222-000000000007', 'P.105/04102/04', 'Hon. Alistair Kimani SC',   'LF-2004-0019', 'Kimani & Senior Partners LLP',     'Nairobi', 'Upper Hill Chambers, 12th Floor', 47, 'akimani.sc@law-ke.example',  '+254722100007', 'ACTIVE',     TRUE);
+    ('22222222-2222-7222-8222-000000000007', 'P.105/04102/04', 'Hon. Alistair Kimani SC',   'LF-2004-0019', 'Kimani & Senior Partners LLP',     'Nairobi', 'Upper Hill Chambers, 12th Floor', 47, 'akimani.sc@law-ke.example',  '+254722100007', 'ACTIVE',     TRUE)
+ON CONFLICT (advocate_id) DO NOTHING;
 
 -- Conflict of Interest Registry entry for R31 demo (Supervisor Mutua conflicted with LF-2012-0088)
 INSERT INTO officer_conflict_registry (officer_id, law_firm_reg_no, conflict_reason) VALUES
@@ -92,16 +95,21 @@ INSERT INTO advocate_sanctions (advocate_id, dtc_case_number, sanction_type, eff
     ('22222222-2222-7222-8222-000000000001', 'DTC 134/19', 'SUSPENSION', '2026-07-27', '2029-07-26', 'GN-2026-08911'),
     ('22222222-2222-7222-8222-000000000003', 'DTC 172/23', 'SUSPENSION', '2026-08-14', '2028-08-13', 'GN-2026-09402'),
     ('22222222-2222-7222-8222-000000000004', 'DTC 316/23', 'SUSPENSION', '2026-09-02', '2027-09-01', 'GN-2026-10115'),
-    ('22222222-2222-7222-8222-000000000002', 'DTC 22/20',  'STRIKE_OFF', '2026-09-21', NULL,         'GN-2026-10412');
+    ('22222222-2222-7222-8222-000000000002', 'DTC 22/20',  'STRIKE_OFF', '2026-09-21', NULL,         'GN-2026-10412')
+ON CONFLICT (dtc_case_number) DO NOTHING;
 
--- 5. KSL / LAW SCHOOL OUTREACH EVENTS (2 LECTURES, 1,330 STUDENTS)
-INSERT INTO outreach_events (institution_name, event_date, topic, attendee_count) VALUES
-    ('Kenya School of Law (Karen Campus)',     '2026-08-19', 'Advocates Practice Ethics, Client Account Fiduciary Duties & SOPPEC Compliance', 840),
-    ('University of Nairobi — Faculty of Law', '2026-09-11', 'Preventing Professional Misconduct & Alternative Dispute Resolution in Legal Practice', 490);
+-- 5. KSL / LAW SCHOOL OUTREACH EVENTS (2 LECTURES, 1,330 STUDENTS) — guarded for idempotency
+INSERT INTO outreach_events (institution_name, event_date, topic, attendee_count)
+SELECT v.institution_name, v.event_date, v.topic, v.attendee_count
+FROM (VALUES
+    ('Kenya School of Law (Karen Campus)',     '2026-08-19'::date, 'Advocates Practice Ethics, Client Account Fiduciary Duties & SOPPEC Compliance', 840),
+    ('University of Nairobi — Faculty of Law', '2026-09-11'::date, 'Preventing Professional Misconduct & Alternative Dispute Resolution in Legal Practice', 490)
+) AS v(institution_name, event_date, topic, attendee_count)
+WHERE NOT EXISTS (SELECT 1 FROM outreach_events);
 
 -- 6. DETERMINISTIC GENERATION BASELINE FUNNEL, FILES, IHADR & TRIBUNAL DISPOSITIONS
 -- Generates:
---   * 1,243 WALK_IN HelpForms + 416 Q1 registered complaints + 3,066 active legacy files = 3,433 active running files
+--   * 1,243 WALK_IN HelpForms + 416 Q1 registered complaints + 3,087 active legacy files = 3,433 active running files
 --   * 79 IHADR referrals (21 CLOSED_RECONCILED + 58 escalated to Tribunal)
 --   * 47 DT filings + 49 DT dispositions (37 DT_SETTLED, 6 DT_CONVICTED, 5 DT_WITHDRAWN, 1 DT_ABATED, 0 DT_ACQUITTED)
 DO $$
@@ -116,6 +124,9 @@ DECLARE
     v_adv_id UUID;
     v_channel VARCHAR(24);
 BEGIN
+    IF EXISTS (SELECT 1 FROM complaints WHERE acc_ref_number = 'ACC/2026/00001') THEN
+        RETURN;
+    END IF;
     -- Part A: Generate 1,243 Walk-In Counter Logs (first 416 convert to Q1 registered complaints; 827 remain inquiry-only walk-ins)
     FOR i IN 1..1243 LOOP
         v_hf_id := uuidv7();
@@ -296,7 +307,8 @@ INSERT INTO audit_merkle_log (
     '{"baseline": "Q1_FY_2026_2027", "recovered_kes": "24794270.00"}'::jsonb,
     '0000000000000000000000000000000000000000000000000000000000000000',
     encode(sha256('ACCMIS-OAG-GENESIS-2026'::bytea), 'hex')
-);
+)
+ON CONFLICT (entry_hash) DO NOTHING;
 
 -- 8. REFRESH MATERIALIZED SCORECARD SO ALL 14 KPIs ARE IMMEDIATELY LIVE
 REFRESH MATERIALIZED VIEW mv_quarterly_acc_scorecard;

@@ -11,7 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/pgvector/pgvector-go"
+	pgvector_go "github.com/pgvector/pgvector-go"
 	"github.com/shopspring/decimal"
 )
 
@@ -35,7 +35,7 @@ ON CONFLICT (complaint_id) WHERE soppec_code = 'NO_ACC_RESPONSE' DO NOTHING
 RETURNING allegation_id, complaint_id, count_number, soppec_code, claimed_currency, claimed_amount, ai_suggested_code, ai_confidence_score, respondent_plea_posture, respondent_reply_text, outcome_status, created_at
 `
 
-// Idempotently appends NO_ACC_RESPONSE when 14-day Section 53 deadline expires (R02)
+// Idempotently appends NO_ACC_RESPONSE when 14-day Section 53 deadline expires
 func (q *Queries) AppendSection53ContemptCount(ctx context.Context, complaintID uuid.UUID) (ComplaintAllegation, error) {
 	row := q.db.QueryRow(ctx, appendSection53ContemptCount, complaintID)
 	var i ComplaintAllegation
@@ -94,27 +94,25 @@ RETURNING help_form_id, intake_channel, office_region_id, county_code, huduma_ce
 `
 
 type CreateHelpFormParams struct {
-	IntakeChannel              string          `json:"intake_channel"`
-	OfficeRegionID             string          `json:"office_region_id"`
-	CountyCode                 pgtype.Int4     `json:"county_code"`
-	HudumaCentreCode           pgtype.Text     `json:"huduma_centre_code"`
-	ComplainantIDHash          string          `json:"complainant_id_hash"`
-	ComplainantPiiEnc          []byte          `json:"complainant_pii_enc"`
-	IsWhistleblowerProtected   bool            `json:"is_whistleblower_protected"`
-	WhistleblowerToken         pgtype.Text     `json:"whistleblower_token"`
-	IsPauperisWaiverApproved   bool            `json:"is_pauperis_waiver_approved"`
-	IsVexatiousFlagged         bool            `json:"is_vexatious_flagged"`
-	CrisisFlag                 string          `json:"crisis_flag"`
-	NarrativeText              string          `json:"narrative_text"`
-	NarrativeLanguage          string          `json:"narrative_language"`
-	NarrativeEmbedding         pgvector.Vector `json:"narrative_embedding"`
-	CitizenReadbackConfirmedAt *time.Time      `json:"citizen_readback_confirmed_at"`
+	IntakeChannel              string              `json:"intake_channel"`
+	OfficeRegionID             string              `json:"office_region_id"`
+	CountyCode                 pgtype.Int4         `json:"county_code"`
+	HudumaCentreCode           pgtype.Text         `json:"huduma_centre_code"`
+	ComplainantIDHash          string              `json:"complainant_id_hash"`
+	ComplainantPiiEnc          []byte              `json:"complainant_pii_enc"`
+	IsWhistleblowerProtected   bool                `json:"is_whistleblower_protected"`
+	WhistleblowerToken         pgtype.Text         `json:"whistleblower_token"`
+	IsPauperisWaiverApproved   bool                `json:"is_pauperis_waiver_approved"`
+	IsVexatiousFlagged         bool                `json:"is_vexatious_flagged"`
+	CrisisFlag                 string              `json:"crisis_flag"`
+	NarrativeText              string              `json:"narrative_text"`
+	NarrativeLanguage          string              `json:"narrative_language"`
+	NarrativeEmbedding         *pgvector_go.Vector `json:"narrative_embedding"`
+	CitizenReadbackConfirmedAt *time.Time          `json:"citizen_readback_confirmed_at"`
 }
 
-// ==============================================================================
 // ACCMIS TYPE-SAFE SQLC QUERIES — CORE INTAKE, TRIAGE, WORKBENCH & SCORECARD
 // Compiled by sqlc v1.31.1 against PostgreSQL 18.7 (001_init_schema.sql)
-// ==============================================================================
 func (q *Queries) CreateHelpForm(ctx context.Context, arg CreateHelpFormParams) (HelpForm, error) {
 	row := q.db.QueryRow(ctx, createHelpForm,
 		arg.IntakeChannel,
@@ -165,21 +163,31 @@ SELECT
     c.current_state,
     c.master_docket_id,
     c.cluster_type,
-    (1 - (hf.narrative_embedding <=> $1::vector))::float8 AS semantic_similarity
+    COALESCE((1 - (hf.narrative_embedding <=> $1::vector))::float8, 0.0) AS semantic_similarity
 FROM complaints c
 JOIN help_forms hf ON c.help_form_id = hf.help_form_id
 LEFT JOIN advocates a ON c.primary_advocate_id = a.advocate_id
-WHERE (c.primary_advocate_id = $2 OR a.law_firm_reg_no = $3)
-  AND c.created_at >= NOW() - INTERVAL '30 days'
-  AND hf.narrative_embedding IS NOT NULL
-  AND (1 - (hf.narrative_embedding <=> $1::vector)) > 0.82
+WHERE c.created_at >= NOW() - INTERVAL '30 days'
+  AND (
+      (
+          hf.complainant_id_hash = $2::varchar(64)
+          AND c.primary_advocate_id = $3
+      )
+      OR (
+          (c.primary_advocate_id = $3 OR a.law_firm_reg_no = $4)
+          AND hf.narrative_embedding IS NOT NULL
+          AND $1::vector IS NOT NULL
+          AND (1 - (hf.narrative_embedding <=> $1::vector)) > 0.82
+      )
+  )
 ORDER BY semantic_similarity DESC
 `
 
 type FindHybridDuplicateComplaintsParams struct {
-	Column1      pgvector.Vector `json:"column_1"`
-	AdvocateID   uuid.NullUUID   `json:"advocate_id"`
-	LawFirmRegNo pgtype.Text     `json:"law_firm_reg_no"`
+	NarrativeEmbedding *pgvector_go.Vector `json:"narrative_embedding"`
+	ComplainantIDHash  string              `json:"complainant_id_hash"`
+	AdvocateID         uuid.NullUUID       `json:"advocate_id"`
+	LawFirmRegNo       pgtype.Text         `json:"law_firm_reg_no"`
 }
 
 type FindHybridDuplicateComplaintsRow struct {
@@ -188,13 +196,18 @@ type FindHybridDuplicateComplaintsRow struct {
 	CurrentState       string        `json:"current_state"`
 	MasterDocketID     uuid.NullUUID `json:"master_docket_id"`
 	ClusterType        pgtype.Text   `json:"cluster_type"`
-	SemanticSimilarity float64       `json:"semantic_similarity"`
+	SemanticSimilarity interface{}   `json:"semantic_similarity"`
 }
 
 // Detects potential duplicate or mass-victim syndicate filings via exact identity hash
-// or BGE-M3 pgvector cosine similarity > 0.82 within a rolling window (R01, R27)
+// or BGE-M3 pgvector cosine similarity > 0.82 within a rolling window
 func (q *Queries) FindHybridDuplicateComplaints(ctx context.Context, arg FindHybridDuplicateComplaintsParams) ([]FindHybridDuplicateComplaintsRow, error) {
-	rows, err := q.db.Query(ctx, findHybridDuplicateComplaints, arg.Column1, arg.AdvocateID, arg.LawFirmRegNo)
+	rows, err := q.db.Query(ctx, findHybridDuplicateComplaints,
+		arg.NarrativeEmbedding,
+		arg.ComplainantIDHash,
+		arg.AdvocateID,
+		arg.LawFirmRegNo,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -453,7 +466,7 @@ type InsertIHADRMediationNoteParams struct {
 	SessionOutcome           string              `json:"session_outcome"`
 }
 
-// Executed inside WithRLSContext(MEDIATOR) — Kernel RLS blocks non-mediators (R06)
+// Executed inside WithRLSContext(MEDIATOR) — Kernel RLS blocks non-mediators
 func (q *Queries) InsertIHADRMediationNote(ctx context.Context, arg InsertIHADRMediationNoteParams) (IhadrMediationNote, error) {
 	row := q.db.QueryRow(ctx, insertIHADRMediationNote,
 		arg.ComplaintID,
@@ -741,10 +754,7 @@ SELECT
         full_name || ' ' || COALESCE(law_firm_name, '') || ' ' || COALESCE(office_town, '') || ' ' || COALESCE(office_building, '')
     )::float8 AS match_score
 FROM advocates
-WHERE word_similarity(
-        $1::text,
-        full_name || ' ' || COALESCE(law_firm_name, '') || ' ' || COALESCE(office_town, '') || ' ' || COALESCE(office_building, '')
-    ) >= 0.30
+WHERE $1::text <% (full_name || ' ' || COALESCE(law_firm_name, '') || ' ' || COALESCE(office_town, '') || ' ' || COALESCE(office_building, ''))
 ORDER BY match_score DESC, full_name ASC
 LIMIT 15
 `
@@ -763,7 +773,8 @@ type SearchAdvocatesFuzzyRow struct {
 	MatchScore          float64     `json:"match_score"`
 }
 
-// Bilingual trigram fuzzy search across name, law firm, town & building (R36)
+// Bilingual trigram fuzzy search across name, law firm, town & building
+// Pair with SET LOCAL pg_trgm.word_similarity_threshold = 0.30 in the calling transaction.
 func (q *Queries) SearchAdvocatesFuzzy(ctx context.Context, dollar_1 string) ([]SearchAdvocatesFuzzyRow, error) {
 	rows, err := q.db.Query(ctx, searchAdvocatesFuzzy, dollar_1)
 	if err != nil {
@@ -810,7 +821,7 @@ type SignCoIAttestationParams struct {
 	AssignedCounselID uuid.NullUUID `json:"assigned_counsel_id"`
 }
 
-// Mandatory digital non-conflict attestation before State Counsel can edit a file (R31)
+// Mandatory digital non-conflict attestation before State Counsel can edit a file
 func (q *Queries) SignCoIAttestation(ctx context.Context, arg SignCoIAttestationParams) (Complaint, error) {
 	row := q.db.QueryRow(ctx, signCoIAttestation, arg.ComplaintID, arg.AssignedCounselID)
 	var i Complaint

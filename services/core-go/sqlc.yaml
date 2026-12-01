@@ -32,6 +32,16 @@ sql:
             go_type:
               import: "github.com/shopspring/decimal"
               type: "NullDecimal"
+          - db_type: "vector"
+            go_type:
+              import: "github.com/pgvector/pgvector-go"
+              type: "Vector"
+          - db_type: "vector"
+            nullable: true
+            go_type:
+              import: "github.com/pgvector/pgvector-go"
+              type: "Vector"
+              pointer: true
           - db_type: "timestamptz"
             go_type:
               import: "time"

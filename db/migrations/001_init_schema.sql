@@ -13,7 +13,7 @@ CREATE EXTENSION IF NOT EXISTS "btree_gist"; -- Required for PG 18 WITHOUT OVERL
 DO $$
 BEGIN
     IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'accmis_app_user') THEN
-        CREATE ROLE accmis_app_user LOGIN PASSWORD 'dev_app_rls_secret'
+        CREATE ROLE accmis_app_user LOGIN
             NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
     END IF;
 END
@@ -368,7 +368,7 @@ CREATE TABLE audit_merkle_log (
     resource_table VARCHAR(64) NOT NULL,
     resource_id UUID NOT NULL,
     diff_payload JSONB NOT NULL DEFAULT '{}'::jsonb, -- Populated via PG 18 RETURNING old., new.
-    prev_entry_hash CHAR(64) NOT NULL,
+    prev_entry_hash CHAR(64) UNIQUE NOT NULL,
     entry_hash CHAR(64) UNIQUE NOT NULL,
     occurred_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -386,8 +386,23 @@ CREATE TRIGGER trg_immutable_audit_merkle_log
 
 -- 16. GRANT LEAST-PRIVILEGE PERMISSIONS TO NON-SUPERUSER APPLICATION ROLE
 GRANT USAGE ON SCHEMA public TO accmis_app_user;
-GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO accmis_app_user;
+GRANT SELECT, INSERT ON ALL TABLES IN SCHEMA public TO accmis_app_user;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO accmis_app_user;
+
+-- Grant UPDATE only on mutable operational tables (statutory_rules_bitemporal, evidence_objects,
+-- recovery_ledger_entries, and audit_merkle_log remain append-only / immutable)
+GRANT UPDATE ON
+    help_forms,
+    complaints,
+    complaint_allegations,
+    ihadr_mediation_notes,
+    cogs_requests,
+    notification_service_logs,
+    staff_officers,
+    advocates,
+    advocate_sanctions
+TO accmis_app_user;
+GRANT UPDATE, DELETE ON officer_conflict_registry TO accmis_app_user;
 
 -- Strictly revoke UPDATE/DELETE on audit_merkle_log even at the role privilege level
 REVOKE UPDATE, DELETE ON audit_merkle_log FROM accmis_app_user;

@@ -744,6 +744,8 @@ paths:
       summary: Feature-phone *xxx# USSD status callback (R37)
       security:
         - MutualTLS: []
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
       requestBody:
         required: true
         content:
@@ -801,6 +803,8 @@ paths:
   /demo/advance-clock:
     post:
       summary: Demo-only Temporal fast-forward clock control (ENV=demo only)
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
       requestBody:
         required: true
         content:
