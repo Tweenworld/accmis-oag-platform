@@ -1,0 +1,44 @@
+{
+  "name": "accmis-web-portal",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Sovereign Editorial FinTech & WCAG 2.2 AAA Citizen, Advocate, Counter & State Counsel Portal for OAG/ACC Kenya",
+  "scripts": {
+    "dev": "next dev --turbopack -p 3000",
+    "build": "next build",
+    "start": "next start -p 3000",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit",
+    "codegen:api": "openapi-typescript ../contracts/openapi/accmis-v1.yaml -o src/types/generated/accmis-api.d.ts"
+  },
+  "dependencies": {
+    "next": "16.4.6",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "framer-motion": "^12.4.7",
+    "lucide-react": "^0.475.0",
+    "clsx": "^2.0.0",
+    "tailwind-merge": "^3.0.1",
+    "class-variance-authority": "^0.7.1",
+    "idb": "^8.0.2",
+    "openapi-fetch": "^0.13.5",
+    "pdf-lib": "^1.17.1",
+    "qrcode.react": "^4.2.0",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.2",
+    "@types/node": "^22.13.4",
+    "@types/react": "^19.0.10",
+    "@types/react-dom": "^19.0.4",
+    "@tailwindcss/postcss": "^4.0.9",
+    "tailwindcss": "^4.0.9",
+    "eslint": "^9.21.0",
+    "eslint-config-next": "16.4.6",
+    "openapi-typescript": "^7.6.1",
+    "@axe-core/playwright": "^4.10.2"
+  },
+  "engines": {
+    "node": ">=24.0.0"
+  }
+}

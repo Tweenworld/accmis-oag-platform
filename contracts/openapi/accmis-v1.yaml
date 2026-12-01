@@ -1,0 +1,823 @@
+openapi: 3.1.0
+info:
+  title: ACCMIS Sovereign Platform API
+  version: 1.0.0
+  description: >
+    Republic of Kenya — Office of the Attorney General (OAG) & Advocates Complaints Commission (ACC).
+    Enforces RFC 9457 Problem Details, zero-float stringified decimals, X-Idempotency-Key on mutations,
+    and mTLS / Keycloak OIDC + FIDO2 security across internal routes and all 9 external agency integrations.
+  license:
+    name: Apache-2.0
+    url: https://www.apache.org/licenses/LICENSE-2.0
+
+servers:
+  - url: http://localhost:8000/api/v1
+    description: Local Kong Sovereign Gateway
+
+security:
+  - KeycloakBearer: []
+
+components:
+  securitySchemes:
+    KeycloakBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+    MutualTLS:
+      type: mutualTLS
+
+  parameters:
+    IdempotencyKey:
+      name: X-Idempotency-Key
+      in: header
+      required: true
+      schema:
+        type: string
+        format: uuid
+    ComplaintIdPath:
+      name: complaintId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+
+  schemas:
+    ProblemDetails:
+      type: object
+      required: [type, title, status, detail, code]
+      properties:
+        type:
+          type: string
+          format: uri
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+        code:
+          type: string
+          enum:
+            - ERR_DAILY_INTAKE_LIMIT_EXCEEDED
+            - ERR_COI_ATTESTATION_REQUIRED
+            - ERR_MAKER_CHECKER_VIOLATION
+            - ERR_DUAL_CUSTODY_REQUIRED
+            - ERR_STEP_UP_MFA_REQUIRED
+            - ERR_EVIDENCE_DIGEST_MISMATCH
+            - ERR_DUPLICATE_PAYMENT_PROOF
+            - ERR_INVALID_STATE_TRANSITION
+            - ERR_IMMUTABLE_AUDIT_LOG
+
+    DecimalMoney:
+      type: string
+      pattern: '^\d+(\.\d{2})$'
+      example: "24794270.00"
+
+    SoppecCode:
+      type: string
+      enum:
+        - WITHHOLDING_FUNDS
+        - FAILURE_TO_ACCOUNT
+        - FAILURE_RENDER_SERVICES
+        - FAILURE_INFORM_CLIENTS
+        - LACK_OF_INTEGRITY
+        - OVERCHARGING
+        - WITHOUT_INSTRUCTIONS
+        - WITHHOLDING_DOCUMENTS
+        - BREACH_UNDERTAKING
+        - NO_PRACTISING_CERT
+        - DISHONOURED_CHEQUE
+        - NO_ACC_RESPONSE
+        - CONFLICT_OF_INTEREST
+
+    ComplaintState:
+      type: string
+      enum:
+        - STAGED
+        - LEGACY_STAGED
+        - REGISTERED
+        - PRELIMINARY_INQUIRY
+        - AWAITING_HC_TAXATION
+        - IHADR_ACTIVE
+        - AWAITING_SUPERVISOR
+        - AWAITING_COMMISSION_SITTING
+        - TRIBUNAL_PROSECUTION
+        - CLOSED_NO_PRIMA_FACIE
+        - CLOSED_RECONCILED
+        - DT_SETTLED
+        - DT_CONVICTED
+        - DT_WITHDRAWN
+        - DT_ABATED
+        - DT_ACQUITTED
+
+    AdvocateSearchResult:
+      type: object
+      required: [advocate_id, p105_roll_number, full_name, lsk_practising_status, match_score]
+      properties:
+        advocate_id:
+          type: string
+          format: uuid
+        p105_roll_number:
+          type: string
+          pattern: '^P\.105/\d{4,6}/\d{2}$'
+        full_name:
+          type: string
+        law_firm_name:
+          type: [string, "null"]
+        office_town:
+          type: [string, "null"]
+        lsk_practising_status:
+          type: string
+          enum: [ACTIVE, INACTIVE, SUSPENDED, STRUCK_OFF, DECEASED]
+        match_score:
+          type: number
+
+    CoGSVerificationResult:
+      type: object
+      required: [valid, certificate_serial, p105_roll_number, lsk_practising_status, issued_at_utc, expires_at_utc]
+      properties:
+        valid:
+          type: boolean
+        certificate_serial:
+          type: string
+          pattern: '^COGS-\d{4}-\d{5}$'
+        p105_roll_number:
+          type: string
+        advocate_full_name:
+          type: string
+        lsk_practising_status:
+          type: string
+        active_sanction_dtc:
+          type: [string, "null"]
+        issued_at_utc:
+          type: string
+          format: date-time
+        expires_at_utc:
+          type: string
+          format: date-time
+
+    HelpFormIntakeRequest:
+      type: object
+      required: [intake_channel, county_code, complainant_id_hash, complainant_pii_enc_b64, narrative_text, narrative_language]
+      properties:
+        intake_channel:
+          type: string
+          enum: [ECITIZEN, WALK_IN, VOICE_KIOSK, EMAIL, USSD, SUA_SPONTE]
+        county_code:
+          type: integer
+          minimum: 1
+          maximum: 47
+        office_region_id:
+          type: string
+          default: NAIROBI_HQ
+        complainant_id_hash:
+          type: string
+          minLength: 64
+          maxLength: 64
+        complainant_pii_enc_b64:
+          type: string
+        is_whistleblower_protected:
+          type: boolean
+          default: false
+        is_pauperis_waiver_approved:
+          type: boolean
+          default: false
+        narrative_text:
+          type: string
+        narrative_language:
+          type: string
+          enum: [en, sw, sheng, ksl]
+        citizen_readback_confirmed_at:
+          type: [string, "null"]
+          format: date-time
+
+    HelpFormIntakeResponse:
+      type: object
+      required: [help_form_id, crisis_flag, is_vexatious_flagged, created_at_utc]
+      properties:
+        help_form_id:
+          type: string
+          format: uuid
+        crisis_flag:
+          type: string
+          enum: [NONE, SELF_HARM_ALERT, VIOLENCE_THREAT]
+        helpline_number:
+          type: [string, "null"]
+          example: "1199"
+        is_vexatious_flagged:
+          type: boolean
+        created_at_utc:
+          type: string
+          format: date-time
+
+    EvidenceSealResponse:
+      type: object
+      required: [evidence_id, seaweed_worm_key, sha256_digest, tamper_forensics_flag, sealed_at_utc]
+      properties:
+        evidence_id:
+          type: string
+          format: uuid
+        seaweed_worm_key:
+          type: string
+        sha256_digest:
+          type: string
+          minLength: 64
+          maxLength: 64
+        tamper_forensics_flag:
+          type: string
+          enum: [CLEAN, SUSPECT_METADATA_ALTERED, DUPLICATE_TX_REF]
+        sealed_at_utc:
+          type: string
+          format: date-time
+
+    RespondentCountReplyRequest:
+      type: object
+      required: [allegation_id, respondent_plea_posture, respondent_reply_text, exhibit_evidence_ids]
+      properties:
+        allegation_id:
+          type: string
+          format: uuid
+        respondent_plea_posture:
+          type: string
+          enum:
+            - ADMIT_AND_PROPOSE_SETTLEMENT
+            - DENY_WITH_SUBSTANTIVE_DEFENCE
+            - PLEAD_FEE_DISPUTE_TAXATION
+            - PRELIMINARY_OBJECTION
+        respondent_reply_text:
+          type: string
+        exhibit_evidence_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+
+    CoGSApplyRequest:
+      type: object
+      required: [advocate_id, ecitizen_payment_ref]
+      properties:
+        advocate_id:
+          type: string
+          format: uuid
+        ecitizen_payment_ref:
+          type: string
+
+    IHADRNoteRequest:
+      type: object
+      required: [without_prejudice_notes_enc_b64, session_outcome]
+      properties:
+        without_prejudice_notes_enc_b64:
+          type: string
+        settlement_offer_kes:
+          $ref: "#/components/schemas/DecimalMoney"
+        session_outcome:
+          type: string
+          enum: [IN_PROGRESS, SETTLED, IMPASSE]
+
+    RecoveryLedgerEntryRequest:
+      type: object
+      required: [entry_type, original_currency, original_amount, cbk_exchange_rate, external_tx_ref, evidence_id]
+      properties:
+        entry_type:
+          type: string
+          enum:
+            - AGREED_PRINCIPAL
+            - STATUTORY_INTEREST
+            - TAXED_COSTS_OFFSET
+            - INSTALLMENT_VERIFIED
+            - COURT_OFFSET
+        original_currency:
+          type: string
+          enum: [KES, USD, GBP, EUR]
+        original_amount:
+          $ref: "#/components/schemas/DecimalMoney"
+        cbk_exchange_rate:
+          type: string
+          example: "1.000000"
+        external_tx_ref:
+          type: string
+        evidence_id:
+          type: string
+          format: uuid
+
+    QuarterlyScorecard:
+      type: object
+      required:
+        - computed_at_utc
+        - active_running_files
+        - walkin_counter_logs
+        - total_registered_complaints
+        - cogs_requests_received
+        - cogs_approved_count
+        - cogs_denied_count
+        - ihadr_referred_count
+        - ihadr_settled_count
+        - ihadr_escalated_count
+        - total_recovered_kes
+        - dt_filings_count
+        - dt_total_dispositions
+        - active_suspensions_count
+        - active_strikeoffs_count
+        - outreach_events_count
+        - outreach_students_reached
+      properties:
+        computed_at_utc:
+          type: string
+          format: date-time
+        active_running_files:
+          type: integer
+        walkin_counter_logs:
+          type: integer
+        total_registered_complaints:
+          type: integer
+        cogs_requests_received:
+          type: integer
+        cogs_approved_count:
+          type: integer
+        cogs_denied_count:
+          type: integer
+        ihadr_referred_count:
+          type: integer
+        ihadr_settled_count:
+          type: integer
+        ihadr_escalated_count:
+          type: integer
+        total_recovered_kes:
+          $ref: "#/components/schemas/DecimalMoney"
+        dt_filings_count:
+          type: integer
+        dt_total_dispositions:
+          type: integer
+        active_suspensions_count:
+          type: integer
+        active_strikeoffs_count:
+          type: integer
+        outreach_events_count:
+          type: integer
+        outreach_students_reached:
+          type: integer
+
+    HealthStatus:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ok, degraded]
+
+paths:
+  /healthz:
+    get:
+      summary: Liveness probe
+      security: []
+      responses:
+        "200":
+          description: Service alive
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthStatus"
+
+  /readyz:
+    get:
+      summary: Readiness probe
+      security: []
+      responses:
+        "200":
+          description: Dependencies ready
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthStatus"
+
+  /public/advocates/search:
+    get:
+      summary: Bilingual trigram fuzzy advocate search (R36)
+      security: []
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 2
+      responses:
+        "200":
+          description: Ranked fuzzy advocate matches
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/AdvocateSearchResult"
+
+  /public/verify-cogs/{token}:
+    get:
+      summary: Verify hybrid post-quantum CoGS CBOR QR token (R08)
+      security: []
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Verification outcome
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CoGSVerificationResult"
+
+  /public/eac-bar-status/{p105}:
+    get:
+      summary: EAC Cross-Border Bar real-time standing lookup (R10)
+      security: []
+      parameters:
+        - name: p105
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Advocate standing without private complaint narratives
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdvocateSearchResult"
+
+  /complaints/intake:
+    post:
+      summary: Omnichannel Help Form intake with Crisis Guard & Vexatious throttle (R11-R15, R44)
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HelpFormIntakeRequest"
+      responses:
+        "201":
+          description: Help Form staged
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HelpFormIntakeResponse"
+        "429":
+          description: Daily intake limit exceeded
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+
+  /evidence/seal:
+    post:
+      summary: CDR sanitize and seal evidence under Evidence Act Cap 80 s.106B (R07)
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file, help_form_id]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                help_form_id:
+                  type: string
+                  format: uuid
+      responses:
+        "201":
+          description: Sealed in SeaweedFS WORM
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EvidenceSealResponse"
+
+  /advocate/complaints/{complaintId}/reply:
+    post:
+      summary: Structured count-by-count respondent advocate reply (R41)
+      parameters:
+        - $ref: "#/components/parameters/ComplaintIdPath"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RespondentCountReplyRequest"
+      responses:
+        "200":
+          description: Reply recorded
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+
+  /cogs/apply:
+    post:
+      summary: Submit Certificate of Good Standing request (R09, R33)
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CoGSApplyRequest"
+      responses:
+        "202":
+          description: CoGS clearance workflow started
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  cogs_id:
+                    type: string
+                    format: uuid
+
+  /workbench/complaints/{complaintId}/coi-attest:
+    post:
+      summary: Sign mandatory non-conflict attestation before editing file (R31)
+      parameters:
+        - $ref: "#/components/parameters/ComplaintIdPath"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "200":
+          description: Attestation recorded
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  coi_attestation_signed_at_utc:
+                    type: string
+                    format: date-time
+
+  /workbench/complaints/{complaintId}/ihadr-notes:
+    get:
+      summary: Read IHADR Without Prejudice notes (Kernel RLS enforced) (R06)
+      parameters:
+        - $ref: "#/components/parameters/ComplaintIdPath"
+      responses:
+        "200":
+          description: Mediation notes (0 rows for non-mediators/non-auditors)
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+    post:
+      summary: Record IHADR Without Prejudice session note (MEDIATOR only) (R06)
+      parameters:
+        - $ref: "#/components/parameters/ComplaintIdPath"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/IHADRNoteRequest"
+      responses:
+        "201":
+          description: Note recorded
+          content:
+            application/json:
+              schema:
+                type: object
+
+  /workbench/complaints/{complaintId}/tiles/{evidenceId}/{page}/{tileX}/{tileY}:
+    get:
+      summary: Render zero-download watermarked 512x512 PNG canvas tile (R29)
+      parameters:
+        - $ref: "#/components/parameters/ComplaintIdPath"
+        - name: evidenceId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: page
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+        - name: tileX
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 0
+        - name: tileY
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 0
+      responses:
+        "200":
+          description: Watermarked PNG tile with Cache-Control no-store
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+          content:
+            image/png:
+              schema:
+                type: string
+                format: binary
+
+  /workbench/complaints/{complaintId}/ledger:
+    post:
+      summary: Record non-custodial recovery ledger entry (R17, R18)
+      parameters:
+        - $ref: "#/components/parameters/ComplaintIdPath"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RecoveryLedgerEntryRequest"
+      responses:
+        "201":
+          description: Entry recorded
+          content:
+            application/json:
+              schema:
+                type: object
+        "409":
+          description: Duplicate external_tx_ref
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+
+  /workbench/supervisor/batch-approve:
+    post:
+      summary: Maker-Checker supervisor batch approval (R39)
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [complaint_ids, action]
+              properties:
+                complaint_ids:
+                  type: array
+                  items:
+                    type: string
+                    format: uuid
+                action:
+                  type: string
+                  enum: [APPROVE_S53_NOTICE, APPROVE_CLOSURE, APPROVE_TRIBUNAL_REFERRAL]
+      responses:
+        "200":
+          description: Batch approved
+          content:
+            application/json:
+              schema:
+                type: object
+
+  /executive/scorecard:
+    get:
+      summary: Zero-PII & K-Anonymity (k >= 5) 14-KPI Quarterly Scorecard (R01, R05)
+      responses:
+        "200":
+          description: Scrubbed quarterly KPIs
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QuarterlyScorecard"
+
+  /admin/ediscovery/export:
+    post:
+      summary: Dual-custody Bates-stamped E-Discovery subpoena export (R34)
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [subpoena_reference, requesting_authority, break_glass_approver_sub, complaint_ids]
+              properties:
+                subpoena_reference:
+                  type: string
+                requesting_authority:
+                  type: string
+                  enum: [EACC, AUDITOR_GENERAL, PARLIAMENT_PAC]
+                break_glass_approver_sub:
+                  type: string
+                complaint_ids:
+                  type: array
+                  items:
+                    type: string
+                    format: uuid
+      responses:
+        "201":
+          description: Subpoena SIP created
+          content:
+            application/json:
+              schema:
+                type: object
+
+  /integrations/ussd/callback:
+    post:
+      summary: Feature-phone *xxx# USSD status callback (R37)
+      security:
+        - MutualTLS: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [sessionId, phoneNumber, text]
+              properties:
+                sessionId:
+                  type: string
+                phoneNumber:
+                  type: string
+                text:
+                  type: string
+      responses:
+        "200":
+          description: USSD CON/END response
+          content:
+            text/plain:
+              schema:
+                type: string
+
+  /webhooks/dt/outcomes:
+    post:
+      summary: Inbound Disciplinary Tribunal / LSK outcome & s.62 stay webhook (R03, R04, R21)
+      security:
+        - MutualTLS: []
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [dtc_case_number, p105_roll_number, event_type]
+              properties:
+                dtc_case_number:
+                  type: string
+                p105_roll_number:
+                  type: string
+                event_type:
+                  type: string
+                  enum: [SUSPENSION, STRIKE_OFF, HC_STAY_ORDER, CJ_REINSTATEMENT]
+                order_ref:
+                  type: string
+      responses:
+        "202":
+          description: Outcome accepted
+          content:
+            application/json:
+              schema:
+                type: object
+
+  /demo/advance-clock:
+    post:
+      summary: Demo-only Temporal fast-forward clock control (ENV=demo only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [workflow_id, advance_hours]
+              properties:
+                workflow_id:
+                  type: string
+                advance_hours:
+                  type: integer
+                  minimum: 1
+      responses:
+        "200":
+          description: Clock advanced
+          content:
+            application/json:
+              schema:
+                type: object
