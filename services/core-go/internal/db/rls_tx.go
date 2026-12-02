@@ -30,13 +30,18 @@ var allowedRLSRoles = map[string]bool{
 	"CITIZEN":      true,
 }
 
+// IsRLSRole reports whether role is an ACCMIS role accepted by the database.
+func IsRLSRole(role string) bool {
+	return allowedRLSRoles[role]
+}
+
 // WithRLSContext executes fn inside an atomic PostgreSQL 18.7 transaction where
 // `app.user_role` and `app.user_sub` are bound via `SET LOCAL`.
 // Because `ihadr_mediation_notes` has `FORCE ROW LEVEL SECURITY`, any query executed
 // with `PROSECUTOR` or `COUNSEL` automatically yields 0 rows at the kernel level (R06).
 func WithRLSContext(ctx context.Context, pool *pgxpool.Pool, claims ActorClaims, fn func(tx pgx.Tx) error) error {
 	normalizedRole := strings.ToUpper(strings.TrimSpace(claims.Role))
-	if !allowedRLSRoles[normalizedRole] {
+	if !IsRLSRole(normalizedRole) {
 		return fmt.Errorf("ERR_INVALID_SECURITY_ROLE: unrecognized role %q", claims.Role)
 	}
 	if strings.TrimSpace(claims.Subject) == "" {

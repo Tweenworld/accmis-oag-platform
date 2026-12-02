@@ -205,7 +205,9 @@ services:
       RUST_VAULT_GRPC_ADDR: "crypto-vault-rust:50051"
       OPA_URL: "http://opa:8181/v1/data/accmis/authz"
       TEMPORAL_HOST_PORT: "temporal:7233"
-      KEYCLOAK_ISSUER_URL: "http://keycloak:8080/realms/acc-staff"
+      KEYCLOAK_ISSUER_URL: "${KEYCLOAK_ISSUER_URL:-http://localhost:8080/realms/acc-staff}"
+      KEYCLOAK_JWKS_URL: "${KEYCLOAK_JWKS_URL:-http://keycloak:8080/realms/acc-staff/protocol/openid-connect/certs}"
+      KEYCLOAK_API_AUDIENCE: "${KEYCLOAK_API_AUDIENCE:-accmis-core-go-api}"
 
   core-go-worker:
     build:

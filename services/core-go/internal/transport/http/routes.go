@@ -33,7 +33,7 @@ func stripLeadingHonorific(q string) string {
 	return trimmed
 }
 
-func RegisterRoutes(api huma.API, pool *pgxpool.Pool) {
+func RegisterRoutes(api huma.API, pool *pgxpool.Pool, auth ActorAuth) {
 	// 1. Executive Zero-PII Quarterly Scorecard (R01)
 	huma.Register(api, huma.Operation{
 		OperationID: "get-executive-scorecard",
@@ -130,7 +130,9 @@ func RegisterRoutes(api huma.API, pool *pgxpool.Pool) {
 		if err != nil {
 			return nil, huma.Error500InternalServerError("fuzzy advocate search failed", err)
 		}
-		return &struct{ Body []sqlcgen.SearchAdvocatesFuzzyRow }{Body: rows}, nil
+		return &struct {
+			Body []sqlcgen.SearchAdvocatesFuzzyRow
+		}{Body: rows}, nil
 	})
 
 	// 3. Omnichannel Complaint Intake with Pre-Write Rate Guard & Crisis Guard (R13, R44)
@@ -151,10 +153,10 @@ func RegisterRoutes(api huma.API, pool *pgxpool.Pool) {
 		}
 	}) (*struct {
 		Body struct {
-			HelpFormID       string                    `json:"help_form_id"`
+			HelpFormID       string                      `json:"help_form_id"`
 			CrisisFlag       domain.CrisisClassification `json:"crisis_flag"`
-			HelplineNumber   string                    `json:"helpline_number,omitempty"`
-			EmergencyMessage string                    `json:"emergency_message,omitempty"`
+			HelplineNumber   string                      `json:"helpline_number,omitempty"`
+			EmergencyMessage string                      `json:"emergency_message,omitempty"`
 		}
 	}, error) {
 		q := sqlcgen.New(pool)
@@ -290,19 +292,19 @@ func RegisterRoutes(api huma.API, pool *pgxpool.Pool) {
 	// 5. IHADR "Without Prejudice" Mediation Notes — Kernel FORCE RLS (R06)
 	huma.Register(api, huma.Operation{
 		OperationID:   "post-ihadr-note",
+		Security:      actorSecurity(),
+		Middlewares:   huma.Middlewares{auth.requireActor(api, true)},
 		Method:        http.MethodPost,
 		Path:          "/api/v1/workbench/complaints/{complaintId}/ihadr-notes",
 		DefaultStatus: http.StatusCreated,
 		Summary:       "Record Without Prejudice IHADR mediation note (Kernel RLS enforced)",
 	}, func(ctx context.Context, in *struct {
 		ComplaintID string `path:"complaintId" format:"uuid"`
-		ActorSub    string `header:"X-Actor-Sub" required:"true"`
-		ActorRole   string `header:"X-Actor-Role" required:"true"`
 		Body        struct {
-			MediatorOfficerID    string `json:"mediator_officer_id" format:"uuid" required:"true"`
-			SettlementOfferKES   string `json:"settlement_offer_kes,omitempty"`
-			SessionOutcome       string `json:"session_outcome" default:"IN_PROGRESS"`
-			NotesCiphertextHex   string `json:"notes_ciphertext_hex" required:"true"`
+			MediatorOfficerID  string `json:"mediator_officer_id" format:"uuid" required:"true"`
+			SettlementOfferKES string `json:"settlement_offer_kes,omitempty"`
+			SessionOutcome     string `json:"session_outcome" default:"IN_PROGRESS"`
+			NotesCiphertextHex string `json:"notes_ciphertext_hex" required:"true"`
 		}
 	}) (*struct {
 		Body struct {
@@ -332,10 +334,7 @@ func RegisterRoutes(api huma.API, pool *pgxpool.Pool) {
 		}
 
 		var noteID string
-		err = db.WithRLSContext(ctx, pool, db.ActorClaims{
-			Subject: in.ActorSub,
-			Role:    in.ActorRole,
-		}, func(tx pgx.Tx) error {
+		err = db.WithRLSContext(ctx, pool, actorFromContext(ctx), func(tx pgx.Tx) error {
 			note, qErr := sqlcgen.New(tx).InsertIHADRMediationNote(ctx, sqlcgen.InsertIHADRMediationNoteParams{
 				ComplaintID:              cid,
 				MediatorOfficerID:        medID,
@@ -357,8 +356,14 @@ func RegisterRoutes(api huma.API, pool *pgxpool.Pool) {
 			return nil, huma.Error500InternalServerError("failed to insert IHADR note", err)
 		}
 
-		return &struct{ Body struct{ NoteID string `json:"note_id"` } }{
-			Body: struct{ NoteID string `json:"note_id"` }{NoteID: noteID},
+		return &struct {
+			Body struct {
+				NoteID string `json:"note_id"`
+			}
+		}{
+			Body: struct {
+				NoteID string `json:"note_id"`
+			}{NoteID: noteID},
 		}, nil
 	})
 

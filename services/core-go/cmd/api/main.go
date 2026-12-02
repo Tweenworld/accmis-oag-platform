@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -82,7 +83,13 @@ func main() {
 		defer temporalClient.Close()
 	}
 
+	issuer := strings.TrimRight(envOr("KEYCLOAK_ISSUER_URL", "http://keycloak:8080/realms/acc-staff"), "/")
+	auth := httptransport.NewActorAuth(ctx, issuer,
+		envOr("KEYCLOAK_JWKS_URL", issuer+"/protocol/openid-connect/certs"),
+		envOr("KEYCLOAK_API_AUDIENCE", "accmis-core-go-api"),
+	)
 	router := chi.NewMux()
+	router.Use(httptransport.StripActorHeaders)
 	router.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"status":"ok","service":"accmis-core-go-api"}`))
@@ -99,9 +106,13 @@ func main() {
 		_, _ = w.Write([]byte(`{"status":"ok"}`))
 	})
 
-	api := humachi.New(router, huma.DefaultConfig("ACCMIS Sovereign API", "1.0.0"))
-	httptransport.RegisterRoutes(api, pool)
-	httptransport.RegisterVaultRoutes(api, pool, vaultClient, temporalClient)
+	config := huma.DefaultConfig("ACCMIS Sovereign API", "1.0.0")
+	config.Components.SecuritySchemes = map[string]*huma.SecurityScheme{
+		"KeycloakBearer": {Type: "http", Scheme: "bearer", BearerFormat: "JWT"},
+	}
+	api := humachi.New(router, config)
+	httptransport.RegisterRoutes(api, pool, auth)
+	httptransport.RegisterVaultRoutes(api, pool, vaultClient, temporalClient, auth)
 
 	srv := &http.Server{
 		Addr:              envOr("HTTP_LISTEN_ADDR", "0.0.0.0:8081"),

@@ -34,17 +34,19 @@ func RegisterVaultRoutes(
 	pool *pgxpool.Pool,
 	vault vaultpb.SovereignVaultServiceClient,
 	temporalClient client.Client,
+	auth ActorAuth,
 ) {
 	// 1. Evidence Act Cap 80 s.106B Sealing & Zero-Custody Policy (R07, R14)
 	huma.Register(api, huma.Operation{
 		OperationID:   "seal-evidence",
+		Security:      actorSecurity(),
+		Middlewares:   huma.Middlewares{auth.requireActor(api, false)},
 		Method:        http.MethodPost,
 		Path:          "/api/v1/evidence/seal",
 		DefaultStatus: http.StatusCreated,
 		Summary:       "CDR sanitize and seal evidence in SeaweedFS WORM",
 	}, func(ctx context.Context, in *struct {
-		ActorSub string `header:"X-Actor-Sub"`
-		Body     struct {
+		Body struct {
 			ComplaintOrHelpformRef     string `json:"complaint_or_helpform_ref" required:"true"`
 			OriginalFilename           string `json:"original_filename" required:"true"`
 			MimeType                   string `json:"mime_type" required:"true"`
@@ -55,14 +57,15 @@ func RegisterVaultRoutes(
 		}
 	}) (*struct {
 		Body struct {
-			EvidenceID             string `json:"evidence_id"`
-			SeaweedWormKey         string `json:"seaweed_worm_key"`
-			Sha256Digest           string `json:"sha256_digest"`
+			EvidenceID              string `json:"evidence_id"`
+			SeaweedWormKey          string `json:"seaweed_worm_key"`
+			Sha256Digest            string `json:"sha256_digest"`
 			S106BCertificateWormKey string `json:"s106b_certificate_worm_key"`
-			SanitizedByteSize      int64  `json:"sanitized_byte_size"`
-			SealedAtUtc            string `json:"sealed_at_utc"`
+			SanitizedByteSize       int64  `json:"sanitized_byte_size"`
+			SealedAtUtc             string `json:"sealed_at_utc"`
 		}
 	}, error) {
+		actor := actorFromContext(ctx)
 		if !in.Body.IsPhysicalOriginalReturned && strings.TrimSpace(in.Body.PhysicalExhibitBagBarcode) == "" {
 			return nil, huma.Error422UnprocessableEntity("ERR_MISSING_EXHIBIT_BAG_BARCODE: physical original retained without serialized barcode bag")
 		}
@@ -92,7 +95,7 @@ func RegisterVaultRoutes(
 					ComplaintOrHelpformRef:     in.Body.ComplaintOrHelpformRef,
 					OriginalFilename:           in.Body.OriginalFilename,
 					MimeType:                   in.Body.MimeType,
-					UploaderSub:                in.ActorSub,
+					UploaderSub:                actor.Subject,
 					IntakeChannel:              in.Body.IntakeChannel,
 					IsPhysicalOriginalReturned: in.Body.IsPhysicalOriginalReturned,
 					PhysicalExhibitBagBarcode:  in.Body.PhysicalExhibitBagBarcode,
@@ -139,6 +142,8 @@ func RegisterVaultRoutes(
 	// 2. Zero-Download Watermarked Canvas Tile Stream (R29, R31)
 	huma.Register(api, huma.Operation{
 		OperationID: "render-dlp-tile",
+		Security:    actorSecurity(),
+		Middlewares: huma.Middlewares{auth.requireActor(api, true)},
 		Method:      http.MethodGet,
 		Path:        "/api/v1/workbench/complaints/{complaintId}/tiles",
 		Summary:     "Render 512x512 PNG canvas tile with Staff-ID/IP/EAT canary watermark",
@@ -148,9 +153,6 @@ func RegisterVaultRoutes(
 		Page         int32  `query:"page" default:"1" minimum:"1"`
 		TileX        int32  `query:"tile_x" default:"0" minimum:"0"`
 		TileY        int32  `query:"tile_y" default:"0" minimum:"0"`
-		ActorSub     string `header:"X-Actor-Sub" required:"true"`
-		ActorRole    string `header:"X-Actor-Role" required:"true"`
-		ActorACR     string `header:"X-Actor-ACR"`
 		ForwardedFor string `header:"X-Forwarded-For"`
 	}) (*struct {
 		CacheControl string `header:"Cache-Control"`
@@ -161,6 +163,7 @@ func RegisterVaultRoutes(
 			GridRows      int32  `json:"grid_rows"`
 		}
 	}, error) {
+		actor := actorFromContext(ctx)
 		cid, err := uuid.Parse(in.ComplaintID)
 		if err != nil {
 			return nil, huma.Error400BadRequest("invalid complaintId")
@@ -177,10 +180,10 @@ func RegisterVaultRoutes(
 			return nil, huma.Error403Forbidden("COI_ATTESTATION_REQUIRED: digital non-conflict attestation must be signed before viewing evidence")
 		}
 		if c.SecurityTier == "RESTRICTED_ETHICAL_WALL" {
-			if in.ActorACR != "mfa" {
+			if actor.ACR != "mfa" {
 				return nil, huma.Error403Forbidden("STEP_UP_MFA_REQUIRED")
 			}
-			if !slices.Contains(c.EthicalWallPanelSubs, in.ActorSub) {
+			if !slices.Contains(c.EthicalWallPanelSubs, actor.Subject) {
 				return nil, huma.Error403Forbidden("ERR_ETHICAL_WALL_DENIED: actor not assigned to restricted VIP panel")
 			}
 		}
@@ -195,8 +198,8 @@ func RegisterVaultRoutes(
 			TileX:          in.TileX,
 			TileY:          in.TileY,
 			TileSizePx:     512,
-			ViewerStaffId:  in.ActorSub,
-			ViewerFullName: in.ActorRole,
+			ViewerStaffId:  actor.Subject,
+			ViewerFullName: actor.Role,
 			ViewerIpAddr:   in.ForwardedFor,
 			RenderedAtEat:  time.Now().In(eatZone).Format(time.RFC3339),
 		})
@@ -231,14 +234,13 @@ func RegisterVaultRoutes(
 	// 3. Maker-Checker Supervisory Batch Approval (R39)
 	huma.Register(api, huma.Operation{
 		OperationID: "supervisor-batch-approve",
+		Security:    actorSecurity(),
+		Middlewares: huma.Middlewares{auth.requireActor(api, true)},
 		Method:      http.MethodPost,
 		Path:        "/api/v1/workbench/supervisor/batch-approve",
 		Summary:     "Signal pending Temporal inquiry workflows with MFA supervisor approval",
 	}, func(ctx context.Context, in *struct {
-		ActorSub  string `header:"X-Actor-Sub" required:"true"`
-		ActorRole string `header:"X-Actor-Role" required:"true"`
-		ActorACR  string `header:"X-Actor-ACR"`
-		Body      struct {
+		Body struct {
 			Items []struct {
 				ComplaintID  string `json:"complaint_id" format:"uuid" required:"true"`
 				AccRefNumber string `json:"acc_ref_number"`
@@ -252,10 +254,11 @@ func RegisterVaultRoutes(
 			Failed     int `json:"failed"`
 		}
 	}, error) {
-		if in.ActorRole != "SUPERVISOR" && in.ActorRole != "COMMISSIONER" {
+		actor := actorFromContext(ctx)
+		if actor.Role != "SUPERVISOR" && actor.Role != "COMMISSIONER" {
 			return nil, huma.Error403Forbidden("ERR_MAKER_CHECKER_VIOLATION: SUPERVISOR or COMMISSIONER role required")
 		}
-		if in.ActorACR != "mfa" {
+		if actor.ACR != "mfa" {
 			return nil, huma.Error403Forbidden("STEP_UP_MFA_REQUIRED")
 		}
 		if temporalClient == nil {
@@ -265,9 +268,9 @@ func RegisterVaultRoutes(
 		dispatched, failed := 0, 0
 		for _, item := range in.Body.Items {
 			sig := workflows.SupervisorApprovalSignal{
-				SupervisorID:   in.ActorSub,
-				SupervisorRole: in.ActorRole,
-				ACR:            in.ActorACR,
+				SupervisorID:   actor.Subject,
+				SupervisorRole: actor.Role,
+				ACR:            actor.ACR,
 				Approved:       item.Approved,
 				ReviewNotes:    item.ReviewNotes,
 			}
@@ -292,30 +295,32 @@ func RegisterVaultRoutes(
 	// 4. Dual-Custody E-Discovery Subpoena Bundle Export (R34)
 	huma.Register(api, huma.Operation{
 		OperationID:   "export-ediscovery-subpoena",
+		Security:      actorSecurity(),
+		Middlewares:   huma.Middlewares{auth.requireActor(api, false)},
 		Method:        http.MethodPost,
 		Path:          "/api/v1/admin/ediscovery/export",
 		DefaultStatus: http.StatusCreated,
 		Summary:       "Generate dual-custody Bates-stamped PDF/A-1b subpoena bundle",
 	}, func(ctx context.Context, in *struct {
-		ActorSub    string `header:"X-Actor-Sub" required:"true"`
 		ApproverSub string `header:"X-Approver-Sub" required:"true"`
 		ApproverACR string `header:"X-Approver-ACR"`
 		Body        struct {
-			SubpoenaReference    string   `json:"subpoena_reference" required:"true"`
-			RequestingAuthority  string   `json:"requesting_authority" required:"true"`
-			BatesPrefix          string   `json:"bates_prefix" required:"true"`
-			ComplaintRefs        []string `json:"complaint_refs" required:"true"`
+			SubpoenaReference   string   `json:"subpoena_reference" required:"true"`
+			RequestingAuthority string   `json:"requesting_authority" required:"true"`
+			BatesPrefix         string   `json:"bates_prefix" required:"true"`
+			ComplaintRefs       []string `json:"complaint_refs" required:"true"`
 		}
 	}) (*struct {
 		Body struct {
-			BundleWormKey     string `json:"bundle_worm_key"`
-			BundleSha256      string `json:"bundle_sha256_digest"`
-			TotalBatesPages   int32  `json:"total_bates_pages"`
-			FirstBatesStamp   string `json:"first_bates_stamp"`
-			LastBatesStamp    string `json:"last_bates_stamp"`
+			BundleWormKey   string `json:"bundle_worm_key"`
+			BundleSha256    string `json:"bundle_sha256_digest"`
+			TotalBatesPages int32  `json:"total_bates_pages"`
+			FirstBatesStamp string `json:"first_bates_stamp"`
+			LastBatesStamp  string `json:"last_bates_stamp"`
 		}
 	}, error) {
-		if err := domain.ValidateSubpoenaDualCustody(in.ActorSub, in.ApproverSub, in.ApproverACR, in.Body.SubpoenaReference); err != nil {
+		actor := actorFromContext(ctx)
+		if err := domain.ValidateSubpoenaDualCustody(actor.Subject, in.ApproverSub, in.ApproverACR, in.Body.SubpoenaReference); err != nil {
 			return nil, huma.Error403Forbidden(err.Error())
 		}
 		if vault == nil {
@@ -328,7 +333,7 @@ func RegisterVaultRoutes(
 		resp, err := vault.ExportSubpoenaBundle(expCtx, &vaultpb.ExportSubpoenaBundleRequest{
 			SubpoenaReference:     in.Body.SubpoenaReference,
 			RequestingAuthority:   in.Body.RequestingAuthority,
-			RequesterSub:          in.ActorSub,
+			RequesterSub:          actor.Subject,
 			BreakGlassApproverSub: in.ApproverSub,
 			BatesPrefix:           in.Body.BatesPrefix,
 			ComplaintRefs:         in.Body.ComplaintRefs,
