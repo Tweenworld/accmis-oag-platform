@@ -1,0 +1,49 @@
+-- name: GetAdvocateCoGSClearanceFacts :one
+-- Single-round-trip indexed evaluation for Constitution Art. 47 & High Court s.62 stays (R09, R21)
+SELECT
+    a.advocate_id,
+    a.p105_roll_number,
+    a.full_name,
+    a.lsk_practising_status,
+    EXISTS (
+        SELECT 1 FROM v_active_advocate_sanctions s
+        WHERE s.advocate_id = a.advocate_id
+    ) AS has_enforced_sanction,
+    EXISTS (
+        SELECT 1 FROM complaint_allegations ca
+        JOIN complaints c ON ca.complaint_id = c.complaint_id
+        WHERE c.primary_advocate_id = a.advocate_id
+          AND ca.soppec_code = 'NO_ACC_RESPONSE'
+          AND ca.outcome_status = 'OPEN'
+    ) AS has_unanswered_s53_contempt,
+    EXISTS (
+        SELECT 1 FROM complaints c
+        WHERE c.primary_advocate_id = a.advocate_id
+          AND c.current_state IN ('AWAITING_COMMISSION_SITTING', 'TRIBUNAL_PROSECUTION')
+    ) AS has_pending_tribunal_prosecution
+FROM advocates a
+WHERE a.advocate_id = $1;
+
+-- name: InsertCoGSRequest :one
+INSERT INTO cogs_requests (
+    advocate_id,
+    certificate_serial,
+    ecitizen_payment_ref,
+    status,
+    denial_reason_code,
+    issued_at,
+    expires_at
+) VALUES (
+    $1, $2, $3, $4, $5, $6, $7
+)
+RETURNING *;
+
+-- name: ApproveCoGSRequest :one
+UPDATE cogs_requests
+SET status = 'APPROVED',
+    signed_pdf_worm_key = $2,
+    qr_cbor_signature_hex = $3,
+    issued_at = NOW(),
+    expires_at = NOW() + INTERVAL '90 days'
+WHERE cogs_id = $1
+RETURNING *;

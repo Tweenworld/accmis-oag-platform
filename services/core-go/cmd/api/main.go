@@ -1,0 +1,124 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	httptransport "accmis-oag-platform/core-go/internal/transport/http"
+	"accmis-oag-platform/core-go/internal/vaultpb"
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/danielgtaylor/huma/v2/adapters/humachi"
+	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	pgxvec "github.com/pgvector/pgvector-go/pgx"
+	"go.temporal.io/sdk/client"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/keepalive"
+)
+
+func envOr(k, fallback string) string {
+	if v := os.Getenv(k); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func main() {
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	dbCfg, err := pgxpool.ParseConfig(envOr("DATABASE_URL", "postgres://accmis_app_user:dev_app_rls_secret@postgres:5432/accmis_sovereign?sslmode=disable"))
+	if err != nil {
+		logger.Error("parse DATABASE_URL", "err", err)
+		os.Exit(1)
+	}
+	dbCfg.MaxConns = 25
+	dbCfg.MinConns = 5
+	dbCfg.MaxConnLifetime = 30 * time.Minute
+	dbCfg.HealthCheckPeriod = 30 * time.Second
+	dbCfg.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+		return pgxvec.RegisterTypes(ctx, conn)
+	}
+
+	pool, err := pgxpool.NewWithConfig(ctx, dbCfg)
+	if err != nil {
+		logger.Error("connect postgres", "err", err)
+		os.Exit(1)
+	}
+	defer pool.Close()
+
+	grpcConn, err := grpc.NewClient(
+		envOr("RUST_VAULT_GRPC_ADDR", "crypto-vault-rust:50051"),
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithKeepaliveParams(keepalive.ClientParameters{
+			Time:                30 * time.Second,
+			Timeout:             10 * time.Second,
+			PermitWithoutStream: true,
+		}),
+	)
+	if err != nil {
+		logger.Error("create vault gRPC client", "err", err)
+		os.Exit(1)
+	}
+	defer func() { _ = grpcConn.Close() }()
+	vaultClient := vaultpb.NewSovereignVaultServiceClient(grpcConn)
+
+	temporalClient, err := client.Dial(client.Options{
+		HostPort:  envOr("TEMPORAL_HOST_PORT", "temporal:7233"),
+		Namespace: "default",
+	})
+	if err != nil {
+		logger.Warn("temporal dial deferred; workflow signaling disabled until available", "err", err)
+	} else {
+		defer temporalClient.Close()
+	}
+
+	router := chi.NewMux()
+	router.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"ok","service":"accmis-core-go-api"}`))
+	})
+	router.Get("/readyz", func(w http.ResponseWriter, r *http.Request) {
+		pCtx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		w.Header().Set("Content-Type", "application/json")
+		if err := pool.Ping(pCtx); err != nil {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"status":"degraded"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	})
+
+	api := humachi.New(router, huma.DefaultConfig("ACCMIS Sovereign API", "1.0.0"))
+	httptransport.RegisterRoutes(api, pool)
+	httptransport.RegisterVaultRoutes(api, pool, vaultClient, temporalClient)
+
+	srv := &http.Server{
+		Addr:              envOr("HTTP_LISTEN_ADDR", "0.0.0.0:8081"),
+		Handler:           router,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	go func() {
+		logger.Info("accmis-core-go-api listening", "addr", srv.Addr)
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			logger.Error("http server error", "err", err)
+			stop()
+		}
+	}()
+
+	<-ctx.Done()
+	shCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_ = srv.Shutdown(shCtx)
+}

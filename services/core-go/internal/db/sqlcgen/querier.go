@@ -11,8 +11,10 @@ import (
 )
 
 type Querier interface {
+	AcquireMerkleLogLock(ctx context.Context) error
 	// Idempotently appends NO_ACC_RESPONSE when 14-day Section 53 deadline expires
 	AppendSection53ContemptCount(ctx context.Context, complaintID uuid.UUID) (ComplaintAllegation, error)
+	ApproveCoGSRequest(ctx context.Context, arg ApproveCoGSRequestParams) (CogsRequest, error)
 	CountRecentHelpFormsByIdentity(ctx context.Context, complainantIDHash string) (int64, error)
 	// ACCMIS TYPE-SAFE SQLC QUERIES — CORE INTAKE, TRIAGE, WORKBENCH & SCORECARD
 	// Compiled by sqlc v1.31.1 against PostgreSQL 18.7 (001_init_schema.sql)
@@ -20,13 +22,19 @@ type Querier interface {
 	// Detects potential duplicate or mass-victim syndicate filings via exact identity hash
 	// or BGE-M3 pgvector cosine similarity > 0.82 within a rolling window
 	FindHybridDuplicateComplaints(ctx context.Context, arg FindHybridDuplicateComplaintsParams) ([]FindHybridDuplicateComplaintsRow, error)
+	// Single-round-trip indexed evaluation for Constitution Art. 47 & High Court s.62 stays (R09, R21)
+	GetAdvocateCoGSClearanceFacts(ctx context.Context, advocateID uuid.UUID) (GetAdvocateCoGSClearanceFactsRow, error)
 	GetComplaintByAccRef(ctx context.Context, accRefNumber string) (Complaint, error)
 	GetComplaintByID(ctx context.Context, complaintID uuid.UUID) (Complaint, error)
 	GetHelpFormByID(ctx context.Context, helpFormID uuid.UUID) (HelpForm, error)
+	GetLatestAuditMerkleHash(ctx context.Context) (string, error)
 	GetQuarterlyAccScorecard(ctx context.Context) (MvQuarterlyAccScorecard, error)
+	InsertAuditMerkleLog(ctx context.Context, arg InsertAuditMerkleLogParams) (AuditMerkleLog, error)
+	InsertCoGSRequest(ctx context.Context, arg InsertCoGSRequestParams) (CogsRequest, error)
 	InsertComplaintAllegation(ctx context.Context, arg InsertComplaintAllegationParams) (ComplaintAllegation, error)
 	// Executed inside WithRLSContext(MEDIATOR) — Kernel RLS blocks non-mediators
 	InsertIHADRMediationNote(ctx context.Context, arg InsertIHADRMediationNoteParams) (IhadrMediationNote, error)
+	InsertNotificationServiceLog(ctx context.Context, arg InsertNotificationServiceLogParams) (NotificationServiceLog, error)
 	ListAllegationsByComplaint(ctx context.Context, complaintID uuid.UUID) ([]ComplaintAllegation, error)
 	ListCountyRawDistribution(ctx context.Context) ([]VCountyRawDistribution, error)
 	// Returns 0 rows if app.user_role is PROSECUTOR/COUNSEL/CLERK due to FORCE ROW LEVEL SECURITY
