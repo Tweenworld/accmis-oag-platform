@@ -1,7 +1,7 @@
-FROM rust:1.85-slim AS builder
+FROM rust:1.100.0-slim-bookworm AS builder
 WORKDIR /app
 COPY . .
-RUN cargo build --release || true
+RUN cargo build --release
 
 FROM debian:bookworm-slim
 WORKDIR /app
