@@ -158,8 +158,13 @@ services:
     depends_on:
       - seaweedfs
       - openbao
+    volumes:
+      # Provision server.crt, server.key, and client-ca.crt before starting the vault.
+      - "${VAULT_TLS_DIR:-./infra/vault-tls}:/run/vault-tls:ro"
     environment:
       GRPC_LISTEN_ADDR: "0.0.0.0:50051"
+      # Development only: opt in to the listener before vault RPCs are implemented.
+      VAULT_ALLOW_UNIMPLEMENTED: "${VAULT_ALLOW_UNIMPLEMENTED:-0}"
       SEAWEED_S3_ENDPOINT: "http://seaweedfs:8333"
       SEAWEED_WORM_BUCKET: "accmis-sec106b-worm"
       OPENBAO_ADDR: "http://openbao:8200"
