@@ -1,5 +1,5 @@
 **
-!contracts/proto/vault.proto
+!contracts/proto/**
 !services/crypto-vault-rust/.cargo/config.toml
 !services/crypto-vault-rust/Cargo.toml
 !services/crypto-vault-rust/Cargo.lock
