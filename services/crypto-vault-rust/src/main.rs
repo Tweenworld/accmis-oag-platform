@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
 
-fn main() {
-    println!("accmis-crypto-vault entrypoint ready");
+fn main() -> Result<(), &'static str> {
+    Err("vault service is not implemented")
 }

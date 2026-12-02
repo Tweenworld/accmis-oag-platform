@@ -1,2 +1,2 @@
-[registries.crates-io]
+[registry]
 global-min-publish-age = "3 days"

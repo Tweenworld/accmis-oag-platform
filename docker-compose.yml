@@ -150,8 +150,8 @@ services:
   # 3. POLYGLOT APPLICATION SERVICES (RUST VAULT, GO CONTROL PLANE, PYTHON AI)
   crypto-vault-rust:
     build:
-      context: ./services/crypto-vault-rust
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/crypto-vault-rust/Dockerfile
     restart: unless-stopped
     networks:
       - accmis_data_net
