@@ -1,0 +1,291 @@
+syntax = "proto3";
+
+package accmis.vault.v1;
+
+option go_package = "accmis-oag-platform/core-go/internal/vaultpb;vaultpb";
+
+// ==============================================================================
+// ACCMIS SOVEREIGN CRYPTOGRAPHIC, PRIVACY, DLP & ARCHIVAL VAULT CONTRACT
+// Enforces:
+//   - R05: Zero-PII & K-Anonymity (k >= 5) Scrubber for OAG LCMS & OAG Dashboard
+//   - R07: Kenya Evidence Act (Cap 80) s.106B Sealing + CDR Malware Sanitization
+//   - R08: Hybrid Post-Quantum PKI (X.509 PAdES + NIST ML-DSA) CoGS Signing & QR
+//   - R28: Witness Protection Act (Cap 79) INF-YYYY-XXX Whistleblower Redaction
+//   - R29: Zero-Download 512x512 PNG Canvas DLP Tiles + Staff-ID/IP Watermarks
+//   - R30: Append-Only SHA-256 Hash-Chained Merkle Log Digest Computation
+//   - R34: Dual-Custody Bates-Stamped PDF/A-1b E-Discovery Subpoena Bundles
+//   - R35: ISO 14721 OAIS 2050 Self-Contained Archival SIP Packaging
+//
+// CONVENTIONS
+//   - All *_utc string fields: RFC 3339, UTC, "Z" suffix, e.g. 2026-01-31T09:15:00Z.
+//     Signed/hashed inputs MUST use this exact format so both sides produce
+//     identical bytes.
+//   - rendered_at_eat: RFC 3339 with +03:00 offset (East Africa Time).
+//   - Money: exact decimal strings, never floats.
+//   - Unary RPCs carrying large bytes fields require max message size raised on
+//     both server and client (gRPC default is 4 MB).
+// ==============================================================================
+
+service SovereignVaultService {
+  // R07: Disarms weaponized PDF/image payloads (CDR), seals bytes in SeaweedFS WORM,
+  // computes SHA-256 + RFC 3161 TSA + ML-DSA signature, and renders s.106B(4) PDF/UA.
+  // Client-streaming: first message MUST carry metadata, all later messages chunks.
+  rpc SealEvidence(stream SealEvidenceRequest) returns (SealEvidenceResponse);
+
+  // R07: Verifies an existing WORM evidence object's SHA-256 & Post-Quantum seal.
+  rpc VerifyEvidenceIntegrity(VerifyEvidenceIntegrityRequest) returns (VerifyEvidenceIntegrityResponse);
+
+  // R08: Renders CoGS PDF/UA via Typst, signs with OpenBao X.509 PAdES + ML-DSA,
+  // and generates a signed CBOR Base45 QR verification token.
+  rpc SignCoGSCertificate(SignCoGSCertificateRequest) returns (SignCoGSCertificateResponse);
+
+  // R08: Verifies a scanned QR CBOR token's classical + Post-Quantum signatures.
+  rpc VerifyCoGSQRToken(VerifyCoGSQRTokenRequest) returns (VerifyCoGSQRTokenResponse);
+
+  // R05: Strips all PII and enforces K-Anonymity (k >= 5) with complementary
+  // suppression before exporting metrics to OAG LCMS or OAG Dashboard.
+  rpc ScrubAggregateMetrics(ScrubAggregateMetricsRequest) returns (ScrubAggregateMetricsResponse);
+
+  // R28: Redacts protected whistleblower names, IDs, phones, and bank digits
+  // behind sealed INF-YYYY-XXX tokens on respondent-facing notices & bundles.
+  rpc RedactWhistleblower(RedactWhistleblowerRequest) returns (RedactWhistleblowerResponse);
+
+  // R29: Rasterizes a single page tile (512x512 PNG) in memory (DropGuard) with
+  // visible Staff-ID/IP/EAT canary watermark + invisible LSB steganographic marker.
+  rpc RenderWatermarkedTile(RenderWatermarkedTileRequest) returns (RenderWatermarkedTileResponse);
+
+  // R30: Computes deterministic SHA-256 Merkle chain hash for audit_merkle_log.
+  rpc ComputeAuditMerkleHash(ComputeAuditMerkleHashRequest) returns (ComputeAuditMerkleHashResponse);
+
+  // R34: Builds a dual-custody, Bates-stamped, signed PDF/A-1b subpoena bundle
+  // for EACC, Auditor-General, or Parliamentary PAC production orders.
+  rpc ExportSubpoenaBundle(ExportSubpoenaBundleRequest) returns (ExportSubpoenaBundleResponse);
+
+  // R35: Packages a closed complaint into a self-contained ISO 14721 OAIS 2050
+  // Submission Information Package (SIP) for EDRMS long-term preservation.
+  rpc PackageOAISArchive(PackageOAISArchiveRequest) returns (PackageOAISArchiveResponse);
+}
+
+// ==============================================================================
+// 1. SECTION 106B EVIDENCE SEALING & CDR SANITIZATION (R07)
+// ==============================================================================
+message SealEvidenceMetadata {
+  string evidence_id = 1;
+  string complaint_or_helpform_ref = 2;
+  string original_filename = 3;
+  string mime_type = 4;
+  string uploader_sub = 5;
+  string intake_channel = 6;
+  bool is_physical_original_returned = 7;
+  string physical_exhibit_bag_barcode = 8;
+  int64 declared_byte_size = 9; // Server rejects the stream if total bytes differ.
+}
+
+message SealEvidenceRequest {
+  oneof payload {
+    SealEvidenceMetadata metadata = 1; // Must be the first message in the stream.
+    bytes chunk = 2;                   // Subsequent messages; recommended <= 1 MiB each.
+  }
+}
+
+message SealEvidenceResponse {
+  string seaweed_worm_key = 1;
+  string sha256_digest = 2;
+  bytes rfc3161_timestamp_token = 3;
+  bytes pqc_mldsa_signature = 4;
+  string s106b_certificate_worm_key = 5;
+  int64 sanitized_byte_size = 6;
+  string sealed_at_utc = 7;
+}
+
+message VerifyEvidenceIntegrityRequest {
+  string seaweed_worm_key = 1;
+  string expected_sha256_digest = 2;
+  bytes pqc_mldsa_signature = 3;
+}
+
+message VerifyEvidenceIntegrityResponse {
+  bool is_valid = 1;
+  string actual_sha256_digest = 2;
+  string failure_reason = 3;
+}
+
+// ==============================================================================
+// 2. HYBRID POST-QUANTUM PKI CERTIFICATES OF GOOD STANDING (R08)
+// ==============================================================================
+message SignCoGSCertificateRequest {
+  string cogs_id = 1;
+  string certificate_serial = 2; // e.g., COGS-2026-00097
+  string advocate_full_name = 3;
+  string p105_roll_number = 4;   // e.g., P.105/14820/19
+  string law_firm_name = 5;
+  string issued_at_utc = 6;
+  string expires_at_utc = 7;
+  string approved_by_counsel_name = 8;
+}
+
+message SignCoGSCertificateResponse {
+  string signed_pdf_worm_key = 1;
+  string pdf_sha256_digest = 2;
+  string qr_cbor_base45_token = 3;
+  string qr_cbor_signature_hex = 4;
+}
+
+message VerifyCoGSQRTokenRequest {
+  string qr_cbor_base45_token = 1;
+}
+
+message VerifyCoGSQRTokenResponse {
+  bool cryptographic_signature_valid = 1;
+  string certificate_serial = 2;
+  string p105_roll_number = 3;
+  string issued_at_utc = 4;
+  string expires_at_utc = 5;
+  string pdf_sha256_digest = 6;
+}
+
+// ==============================================================================
+// 3. ZERO-PII & K-ANONYMITY (k >= 5) PRIVACY SCRUBBER (R05)
+// ==============================================================================
+enum ExportTargetSystem {
+  EXPORT_TARGET_SYSTEM_UNSPECIFIED = 0;
+  EXPORT_TARGET_SYSTEM_OAG_LCMS = 1;      // Court/Tribunal statistics only
+  EXPORT_TARGET_SYSTEM_OAG_DASHBOARD = 2; // Aggregate KPIs + k>=5 county heatmap only
+}
+
+message CountyMetricCell {
+  int32 county_code = 1;
+  string county_name = 2;
+  string office_region_id = 3;
+  int64 complaint_count = 4;
+  string total_recovered_kes = 5; // Exact decimal string e.g. "24794270.00"
+  bool suppressed = 6;
+}
+
+message SoppecMetricCell {
+  string soppec_code = 1;
+  int64 allegation_count = 2;
+  string total_claimed_kes = 3; // Exact decimal string
+  bool suppressed = 4;
+}
+
+message ScrubAggregateMetricsRequest {
+  ExportTargetSystem target_system = 1;
+  int32 k_anonymity_threshold = 2; // Minimum 5 enforced by Rust daemon
+  string snapshot_timestamp_utc = 3;
+  map<string, string> scalar_kpis = 4; // Exact decimal/integer strings
+  repeated CountyMetricCell county_cells = 5;
+  repeated SoppecMetricCell soppec_cells = 6;
+}
+
+message ScrubAggregateMetricsResponse {
+  bytes scrubbed_json_payload = 1;
+  int32 suppressed_cells_count = 2;
+  int32 pii_redactions_applied = 3;
+  string payload_sha256 = 4;
+}
+
+// ==============================================================================
+// 4. WITNESS PROTECTION ACT (CAP 79) WHISTLEBLOWER REDACTION (R28)
+// ==============================================================================
+message RedactWhistleblowerRequest {
+  string whistleblower_token = 1; // e.g., INF-2026-042
+  string raw_text = 2;
+  repeated string sensitive_terms = 3; // Informant name, NID, phone, bank digits
+}
+
+message RedactWhistleblowerResponse {
+  string redacted_text = 1;
+  int32 replacement_count = 2;
+}
+
+// ==============================================================================
+// 5. ZERO-DOWNLOAD TILED DLP CANVAS RENDERER (R29)
+// ==============================================================================
+message RenderWatermarkedTileRequest {
+  string seaweed_worm_key = 1;
+  int32 page_number = 2; // 1-indexed
+  int32 tile_x = 3;
+  int32 tile_y = 4;
+  int32 tile_size_px = 5; // Default 512
+  string viewer_staff_id = 6;
+  string viewer_full_name = 7;
+  string viewer_ip_addr = 8;
+  string rendered_at_eat = 9;
+}
+
+message RenderWatermarkedTileResponse {
+  bytes watermarked_png_bytes = 1;
+  int32 total_pages = 2;
+  int32 grid_cols = 3;
+  int32 grid_rows = 4;
+}
+
+// ==============================================================================
+// 6. APPEND-ONLY MERKLE AUDIT LOG HASHING (R30)
+// ==============================================================================
+message ComputeAuditMerkleHashRequest {
+  int64 seq_id = 1;
+  string actor_sub = 2;
+  string action_type = 3;
+  string resource_table = 4;
+  string resource_id = 5;
+  string diff_json = 6;
+  string occurred_at_utc = 7;
+  string prev_entry_hash = 8;
+}
+
+message ComputeAuditMerkleHashResponse {
+  string entry_hash = 1;
+}
+
+// ==============================================================================
+// 7. DUAL-CUSTODY BATES-STAMPED E-DISCOVERY SUBPOENA EXPORT (R34)
+// ==============================================================================
+message SubpoenaEvidenceItem {
+  string evidence_id = 1;
+  string exhibit_label = 2;
+  string seaweed_worm_key = 3;
+  string sha256_digest = 4;
+  string s106b_certificate_worm_key = 5;
+}
+
+message ExportSubpoenaBundleRequest {
+  string subpoena_reference = 1;       // e.g., EACC/INV/2026/089
+  string requesting_authority = 2;     // EACC, AUDITOR_GENERAL, PARLIAMENT_PAC
+  string requester_sub = 3;
+  string break_glass_approver_sub = 4; // Mandatory independent 2nd approver
+  string bates_prefix = 5;             // e.g., OAG-ACC-SUBP-2026
+  repeated string complaint_refs = 6;
+  repeated SubpoenaEvidenceItem evidence_items = 7;
+  bytes ledger_appendix_json = 8;
+  bytes audit_trail_appendix_json = 9;
+}
+
+message ExportSubpoenaBundleResponse {
+  string bundle_worm_key = 1;
+  string bundle_sha256_digest = 2;
+  bytes bundle_pqc_mldsa_signature = 3;
+  int32 total_bates_pages = 4;
+  string first_bates_stamp = 5;
+  string last_bates_stamp = 6;
+}
+
+// ==============================================================================
+// 8. ISO 14721 OAIS 2050 SELF-CONTAINED ARCHIVAL SIP PACKAGING (R35)
+// ==============================================================================
+message PackageOAISArchiveRequest {
+  string complaint_id = 1;
+  string acc_ref_number = 2;
+  bytes jsonld_preservation_manifest = 3;
+  bytes ledger_csv_utf8 = 4;
+  bytes audit_csv_utf8 = 5;
+  repeated SubpoenaEvidenceItem evidence_items = 6;
+}
+
+message PackageOAISArchiveResponse {
+  string sip_archive_worm_key = 1;
+  string sip_sha256_digest = 2;
+  bytes sip_pqc_mldsa_signature = 3;
+  int64 archive_byte_size = 4;
+}

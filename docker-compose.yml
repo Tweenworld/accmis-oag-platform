@@ -1,0 +1,301 @@
+name: accmis-oag-platform
+
+networks:
+  # Strictly internal network — zero external ingress/egress; PostgreSQL 5432 lives here only
+  accmis_data_net:
+    driver: bridge
+    internal: true
+  # Dedicated internal AI bus network — isolates ai-voice-python from postgres completely
+  accmis_ai_net:
+    driver: bridge
+    internal: true
+  # Edge network for Kong API Gateway, Keycloak SSO, and Next.js Frontend
+  accmis_edge_net:
+    driver: bridge
+
+volumes:
+  pg18_data:
+  valkey_data:
+  nats_data:
+  seaweed_data:
+  ai_models_cache:
+
+services:
+  # 1. KERNEL DATA, CACHE, BUS, WORM STORAGE & KMS (INTERNAL NETWORK ONLY)
+  postgres:
+    image: pgvector/pgvector:pg18
+    restart: unless-stopped
+    networks:
+      - accmis_data_net
+    environment:
+      POSTGRES_DB: accmis_sovereign
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:-dev_sovereign_pg18_secret}
+      POSTGRES_INITDB_ARGS: "--data-checksums --auth-host=scram-sha-256 --auth-local=scram-sha-256"
+    volumes:
+      - pg18_data:/var/lib/postgresql
+      - ./db/migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d accmis_sovereign"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  valkey:
+    image: valkey/valkey:8.1.1-alpine
+    restart: unless-stopped
+    networks:
+      - accmis_data_net
+    command: ["valkey-server", "--appendonly", "yes", "--requirepass", "${VALKEY_PASSWORD:-dev_valkey_secret}"]
+    volumes:
+      - valkey_data:/data
+    healthcheck:
+      test: ["CMD", "valkey-cli", "-a", "${VALKEY_PASSWORD:-dev_valkey_secret}", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  nats:
+    image: nats:2.11.1-alpine
+    restart: unless-stopped
+    networks:
+      - accmis_data_net
+      - accmis_ai_net
+    command: ["-js", "-sd", "/data", "-m", "8222"]
+    volumes:
+      - nats_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8222/healthz || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  seaweedfs:
+    image: chrislusf/seaweedfs:3.85
+    restart: unless-stopped
+    networks:
+      - accmis_data_net
+    command: >
+      server -s3 -s3.port=8333
+      -dir=/data
+      -master.volumeSizeLimitMB=1024
+    volumes:
+      - seaweed_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:9333/cluster/status || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  openbao:
+    image: quay.io/openbao/openbao:2.2.0
+    restart: unless-stopped
+    networks:
+      - accmis_data_net
+    cap_add:
+      - IPC_LOCK
+    # Dev-mode OpenBao stores keys in memory; keys reset when the container is recreated.
+    environment:
+      BAO_DEV_ROOT_TOKEN_ID: ${OPENBAO_ROOT_TOKEN:-dev_openbao_sovereign_token}
+      BAO_DEV_LISTEN_ADDRESS: "0.0.0.0:8200"
+
+  # 2. DURABLE WORKFLOW ENGINE & ZERO-TRUST IAM / ABAC
+  temporal:
+    image: temporalio/auto-setup:1.23.1
+    restart: unless-stopped
+    networks:
+      - accmis_data_net
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DB: postgres12
+      DB_PORT: 5432
+      POSTGRES_USER: postgres
+      POSTGRES_PWD: ${POSTGRES_SUPERUSER_PASSWORD:-dev_sovereign_pg18_secret}
+      POSTGRES_SEEDS: postgres
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.2
+    restart: unless-stopped
+    networks:
+      - accmis_data_net
+      - accmis_edge_net
+    ports:
+      - "8080:8080"
+    environment:
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak_iam
+      KC_DB_USERNAME: postgres
+      KC_DB_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:-dev_sovereign_pg18_secret}
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-dev_kc_admin_secret}
+      KC_HTTP_ENABLED: "true"
+      KC_HEALTH_ENABLED: "true"
+    command: ["start-dev", "--import-realm"]
+    volumes:
+      - ./infra/keycloak:/opt/keycloak/data/import:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  opa:
+    image: openpolicyagent/opa:1.4.2-static
+    restart: unless-stopped
+    networks:
+      - accmis_data_net
+    command: ["run", "--server", "--addr=0.0.0.0:8181", "/policies"]
+    volumes:
+      - ./infra/opa:/policies:ro
+  # 3. POLYGLOT APPLICATION SERVICES (RUST VAULT, GO CONTROL PLANE, PYTHON AI)
+  crypto-vault-rust:
+    build:
+      context: .
+      dockerfile: services/crypto-vault-rust/Dockerfile
+    restart: unless-stopped
+    networks:
+      - accmis_data_net
+    depends_on:
+      - seaweedfs
+      - openbao
+    volumes:
+      # Provision server.crt, server.key, and client-ca.crt before starting the vault.
+      - "${VAULT_TLS_DIR:-./infra/vault-tls}:/run/vault-tls:ro"
+    environment:
+      GRPC_LISTEN_ADDR: "0.0.0.0:50051"
+      # Development only: opt in to the listener before vault RPCs are implemented.
+      VAULT_ALLOW_UNIMPLEMENTED: "${VAULT_ALLOW_UNIMPLEMENTED:-0}"
+      SEAWEED_S3_ENDPOINT: "http://seaweedfs:8333"
+      SEAWEED_WORM_BUCKET: "accmis-sec106b-worm"
+      OPENBAO_ADDR: "http://openbao:8200"
+      OPENBAO_TOKEN: ${OPENBAO_ROOT_TOKEN:-dev_openbao_sovereign_token}
+      K_ANONYMITY_MIN_CELL_SIZE: "5"
+
+  core-go-api:
+    build:
+      context: ./services/core-go
+      dockerfile: Dockerfile
+      target: api
+    restart: unless-stopped
+    networks:
+      - accmis_data_net
+      - accmis_edge_net
+    depends_on:
+      postgres:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
+      crypto-vault-rust:
+        condition: service_started
+      opa:
+        condition: service_started
+      temporal:
+        condition: service_started
+      keycloak:
+        condition: service_started
+    environment:
+      GOEXPERIMENT: "runtimesecret"
+      HTTP_LISTEN_ADDR: "0.0.0.0:8081"
+      DATABASE_URL: "postgres://accmis_app_user:${APP_DB_PASSWORD:-dev_app_rls_secret}@postgres:5432/accmis_sovereign?sslmode=disable"
+      VALKEY_ADDR: "valkey:6379"
+      VALKEY_PASSWORD: ${VALKEY_PASSWORD:-dev_valkey_secret}
+      NATS_URL: "nats://nats:4222"
+      RUST_VAULT_GRPC_ADDR: "crypto-vault-rust:50051"
+      OPA_URL: "http://opa:8181/v1/data/accmis/authz"
+      TEMPORAL_HOST_PORT: "temporal:7233"
+      KEYCLOAK_ISSUER_URL: "http://keycloak:8080/realms/acc-staff"
+
+  core-go-worker:
+    build:
+      context: ./services/core-go
+      dockerfile: Dockerfile
+      target: worker
+    restart: unless-stopped
+    networks:
+      - accmis_data_net
+    depends_on:
+      - core-go-api
+      - mailpit
+    environment:
+      GOEXPERIMENT: "runtimesecret"
+      DATABASE_URL: "postgres://accmis_app_user:${APP_DB_PASSWORD:-dev_app_rls_secret}@postgres:5432/accmis_sovereign?sslmode=disable"
+      VALKEY_ADDR: "valkey:6379"
+      VALKEY_PASSWORD: ${VALKEY_PASSWORD:-dev_valkey_secret}
+      NATS_URL: "nats://nats:4222"
+      RUST_VAULT_GRPC_ADDR: "crypto-vault-rust:50051"
+      TEMPORAL_HOST_PORT: "temporal:7233"
+      SMTP_HOST: "mailpit:1025"
+      MAILPIT_API_URL: "http://mailpit:8025/api/v1"
+
+  # Sovereign Air-Gapped AI Worker — ZERO DB credentials, ZERO external internet access, isolated from postgres
+  ai-voice-python:
+    build:
+      context: ./services/ai-voice-python
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    networks:
+      - accmis_ai_net
+    depends_on:
+      nats:
+        condition: service_healthy
+    environment:
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+      NATS_URL: "nats://nats:4222"
+      WHISPER_MODEL_SIZE: "large-v3-turbo"
+      WHISPER_COMPUTE_TYPE: "int8"
+      MODEL_CACHE_DIR: "/models"
+    volumes:
+      - ai_models_cache:/models
+
+  # 4. EDGE API GATEWAY, LOCAL MAIL/SMS SANDBOX & NEXT.JS 16 PORTAL
+  kong:
+    image: kong:3.9.0
+    restart: unless-stopped
+    networks:
+      - accmis_edge_net
+    ports:
+      - "8000:8000"
+      - "8443:8443"
+    environment:
+      KONG_DATABASE: "off"
+      KONG_DECLARATIVE_CONFIG: "/kong/declarative/kong.yml"
+      KONG_PROXY_ACCESS_LOG: "/dev/stdout"
+      KONG_PROXY_ERROR_LOG: "/dev/stderr"
+    volumes:
+      - ./infra/kong/kong.yml:/kong/declarative/kong.yml:ro
+    depends_on:
+      - core-go-api
+
+  mailpit:
+    image: axllent/mailpit:v1.22.3
+    restart: unless-stopped
+    networks:
+      - accmis_data_net
+      - accmis_edge_net
+    ports:
+      - "8025:8025"
+    environment:
+      MP_SMTP_AUTH_ACCEPT_ANY: "1"
+      MP_SMTP_AUTH_ALLOW_INSECURE: "1"
+
+  web-portal:
+    build:
+      context: ./web-portal
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    networks:
+      - accmis_edge_net
+    ports:
+      - "3000:3000"
+    environment:
+      NODE_ENV: "production"
+      NEXT_PUBLIC_API_GATEWAY_URL: "http://localhost:8000"
+      INTERNAL_API_URL: "http://kong:8000"
+      KEYCLOAK_CLIENT_ID: "accmis-web-portal"
+      KEYCLOAK_ISSUER: "http://localhost:8080/realms/acc-staff"
+    depends_on:
+      - kong
+      - keycloak

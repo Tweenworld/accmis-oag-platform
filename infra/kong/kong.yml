@@ -1,0 +1,17 @@
+_format_version: "3.0"
+_transform: true
+
+services:
+  - name: accmis-core-go-api
+    url: http://core-go-api:8081
+    routes:
+      - name: accmis-api-v1
+        paths:
+          - /api/v1
+        strip_path: false
+        preserve_host: true
+    plugins:
+      - name: rate-limiting
+        config:
+          minute: 120
+          policy: local
