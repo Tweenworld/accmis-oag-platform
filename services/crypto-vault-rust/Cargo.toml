@@ -24,7 +24,7 @@ pqcrypto-traits = "0.3"
 rand = "0.8"
 
 # Content Disarm & Reconstruction (CDR), PDF/A Bates Stamping & Canvas DLP Tiling
-lopdf = "0.35"
+lopdf = "0.42"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 qrcode = { version = "0.14", default-features = false, features = ["image"] }
 ciborium = "0.2"
