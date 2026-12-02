@@ -15,5 +15,3 @@ services:
         config:
           minute: 120
           policy: local
-      - name: mtls-auth
-        enabled: false # Enable with CA certificate UUID in production mTLS termination
