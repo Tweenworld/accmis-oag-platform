@@ -135,9 +135,9 @@ test-invariants: ## Execute all 14 mandatory CI Architecture Fitness Functions (
 
 test-temporal: ## Execute Temporal time-travel workflow tests (14d s.53, IHADR, CoGS)
 	@echo "==> Running Temporal deterministic workflow time-travel suite..."
-	@out=$$(cd tests && go test -v -race -run TestTemporal ./...); status=$$?; echo "$$out"; \
-	if [ $$status -ne 0 ]; then exit $$status; fi; \
-	if echo "$$out" | grep -q "testing: warning: no tests to run"; then exit 1; fi
+	@out=$$(cd tests && go test -v -race -run TestTemporal ./...); status=$$?; printf '%s\n' "$$out"; \
+	if [ "$$status" -ne 0 ]; then exit "$$status"; fi; \
+	printf '%s\n' "$$out" | grep -Eq '^=== RUN[[:space:]]+TestTemporal' || { echo "ERROR: no TestTemporal tests ran" >&2; exit 1; }
 
 verify-offline-ai: ## Assert HF_HUB_OFFLINE=1 & internal-only network isolation in ai-voice-python
 	@echo "==> Verifying sovereign air-gapped AI worker isolation..."

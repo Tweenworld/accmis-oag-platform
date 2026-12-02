@@ -14,10 +14,9 @@ from unittest.mock import AsyncMock
 
 import aiohttp
 import nats
+import worker_main as worker
 from faster_whisper.audio import decode_audio
 from nats.js.api import ConsumerConfig, DeliverPolicy
-
-import worker_main as worker
 
 
 def job_bytes():
