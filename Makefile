@@ -50,7 +50,7 @@ init-infra: ## Bootstrap Keycloak DB, app role password, OpenBao KMS Transit key
 	@$(PG_EXEC) -tc "SELECT 1 FROM pg_database WHERE datname = 'keycloak_iam'" | grep -q 1 || \
 		$(PG_EXEC) -c "CREATE DATABASE keycloak_iam;"
 	@echo "==> Provisioning accmis_app_user password from APP_DB_PASSWORD..."
-	@$(PG_EXEC) -v app_pw="$${APP_DB_PASSWORD:-dev_app_rls_secret}" -c "ALTER ROLE accmis_app_user WITH PASSWORD :'app_pw';"
+	@printf "%s\n" "ALTER ROLE accmis_app_user WITH PASSWORD :'app_pw';" | $(PG_EXEC) -v app_pw="$${APP_DB_PASSWORD:-dev_app_rls_secret}"
 	@if [ -f ./infra/openbao/init-kms.sh ]; then \
 		echo "==> Initializing OpenBao Transit KMS & PQC keys..."; \
 		bash ./infra/openbao/init-kms.sh; \
