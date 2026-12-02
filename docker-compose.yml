@@ -150,14 +150,17 @@ services:
   # 3. POLYGLOT APPLICATION SERVICES (RUST VAULT, GO CONTROL PLANE, PYTHON AI)
   crypto-vault-rust:
     build:
-      context: ./services/crypto-vault-rust
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/crypto-vault-rust/Dockerfile
     restart: unless-stopped
     networks:
       - accmis_data_net
     depends_on:
       - seaweedfs
       - openbao
+    volumes:
+      # Provision server.crt, server.key, and client-ca.crt before starting the vault.
+      - "${VAULT_TLS_DIR:-./infra/vault-tls}:/run/vault-tls:ro"
     environment:
       GRPC_LISTEN_ADDR: "0.0.0.0:50051"
       SEAWEED_S3_ENDPOINT: "http://seaweedfs:8333"

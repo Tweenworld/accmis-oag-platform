@@ -135,8 +135,9 @@ test-invariants: ## Execute all 14 mandatory CI Architecture Fitness Functions (
 
 test-temporal: ## Execute Temporal time-travel workflow tests (14d s.53, IHADR, CoGS)
 	@echo "==> Running Temporal deterministic workflow time-travel suite..."
-	@out=$$(cd tests && go test -v -race -run TestTemporal ./...); echo "$$out"; \
-	if echo "$$out" | grep -q "testing: warning: no tests to run"; then exit 1; fi
+	@out=$$(cd tests && go test -v -race -run TestTemporal ./...); status=$$?; printf '%s\n' "$$out"; \
+	if [ "$$status" -ne 0 ]; then exit "$$status"; fi; \
+	printf '%s\n' "$$out" | grep -Eq '^=== RUN[[:space:]]+TestTemporal' || { echo "ERROR: no TestTemporal tests ran" >&2; exit 1; }
 
 verify-offline-ai: ## Assert HF_HUB_OFFLINE=1 & internal-only network isolation in ai-voice-python
 	@echo "==> Verifying sovereign air-gapped AI worker isolation..."
@@ -154,8 +155,13 @@ verify-zero-db-coupling: ## Assert TCP 5432 is unreachable from edge & AI contai
 	@res=$$($(COMPOSE) exec -T kong bash -c "if timeout 2 bash -c 'cat < /dev/null > /dev/tcp/postgres/5432' 2>/dev/null; then echo REACHABLE; else echo ISOLATED; fi"); \
 	test "$$res" = "ISOLATED" || { echo "ERROR: kong reached postgres:5432 ($$res)" >&2; exit 1; }
 	@$(COMPOSE) exec -T ai-voice-python sh -c "command -v python >/dev/null" || { echo "ERROR: ai-voice-python container or python unavailable" >&2; exit 1; }
-	@res=$$($(COMPOSE) exec -T ai-voice-python python -c "import socket; s=socket.socket(); s.settimeout(2); print('REACHABLE' if s.connect_ex(('postgres', 5432))==0 else 'ISOLATED')"); \
-	test "$$res" = "ISOLATED" || { echo "ERROR: ai-voice-python reached postgres:5432 ($$res)" >&2; exit 1; }
+	@cid=$$($(COMPOSE) ps -q postgres) && [ -n "$$cid" ] && \
+	pg_ip=$$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{println}}{{end}}' "$$cid") && \
+	[[ "$$pg_ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$$ ]] || \
+		{ echo "ERROR: could not discover a single PostgreSQL network IPv4 address" >&2; exit 1; }; \
+	res=$$($(COMPOSE) exec -T ai-voice-python python -c "import socket, sys; ip = socket.inet_ntoa(socket.inet_aton(sys.argv[1])); s = socket.socket(); s.settimeout(2); print('REACHABLE' if s.connect_ex((ip, 5432)) == 0 else 'ISOLATED')" "$$pg_ip") || \
+		{ echo "ERROR: ai-voice-python PostgreSQL connectivity probe failed" >&2; exit 1; }; \
+	test "$$res" = "ISOLATED" || { echo "ERROR: ai-voice-python PostgreSQL connectivity result: $$res" >&2; exit 1; }
 	@echo "==> PASS: Zero direct DB coupling verified."
 
 test-all: verify-zero-db-coupling verify-offline-ai test-temporal test-invariants ## Run full sovereign CI gate suite

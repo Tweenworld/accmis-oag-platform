@@ -11,8 +11,10 @@ unsafe_code = "forbid"
 
 [dependencies]
 # Async Runtime & Tonic gRPC Server
-tokio = { version = "1.44", features = ["rt-multi-thread", "macros", "signal", "fs", "io-util"] }
+tokio = { version = "1.44", features = ["rt-multi-thread", "macros", "signal", "net", "fs", "io-util"] }
 tonic = { version = "0.13", features = ["tls-ring", "gzip"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+tokio-stream = { version = "0.1", features = ["net"] }
 prost = "0.13"
 
 # Cryptography, Digesting & Hybrid Post-Quantum PKI (Ed25519 + NIST ML-DSA)
@@ -24,7 +26,7 @@ pqcrypto-traits = "0.3"
 rand = "0.8"
 
 # Content Disarm & Reconstruction (CDR), PDF/A Bates Stamping & Canvas DLP Tiling
-lopdf = "0.35"
+lopdf = "0.42"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 qrcode = { version = "0.14", default-features = false, features = ["image"] }
 ciborium = "0.2"

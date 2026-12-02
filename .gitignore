@@ -15,3 +15,5 @@ ACCMIS_Principal_CrossDomain_Agent_PRD_v8.pdf
 repo_structure.txt
 
 *.tsbuildinfo
+
+/infra/vault-tls/
