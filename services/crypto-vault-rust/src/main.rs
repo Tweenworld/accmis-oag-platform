@@ -20,6 +20,10 @@ impl SovereignVaultService for Vault {}
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::var("VAULT_ALLOW_UNIMPLEMENTED").as_deref() != Ok("1") {
+        return Err("vault service is not implemented".into());
+    }
+
     let addr = std::env::var("GRPC_LISTEN_ADDR").unwrap_or_else(|_| "0.0.0.0:50051".into());
     let cert = fs::read("/run/vault-tls/server.crt").await?;
     let key = fs::read("/run/vault-tls/server.key").await?;
@@ -36,7 +40,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let router = server.add_service(SovereignVaultServiceServer::new(Vault));
 
     println!(
-        "accmis-crypto-vault gRPC listener ready on {}",
+        "accmis-crypto-vault development gRPC listener bound on {}; vault RPCs are unimplemented",
         listener.local_addr()?
     );
     router
