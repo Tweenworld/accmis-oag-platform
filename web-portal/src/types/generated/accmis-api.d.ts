@@ -681,6 +681,8 @@ export interface paths {
                 query?: never;
                 header: {
                     "X-Idempotency-Key": components["parameters"]["IdempotencyKey"];
+                    /** @description Separately signed approver access token for this API. The issuer must grant acr=mfa and an issuer-managed subpoena_export_approval object containing requester_sub, subpoena_reference, and complaint_refs. Caller-editable profile attributes must never populate approval or intake claims. */
+                    "X-Subpoena-Approval": string;
                 };
                 path?: never;
                 cookie?: never;
@@ -901,6 +903,7 @@ export interface components {
             county_code: number;
             /** @default NAIROBI_HQ */
             office_region_id: string;
+            /** @description Compatibility field. Storage and quota use the verified bearer token’s issuer-managed complainant_id_hash (64 hexadecimal characters). */
             complainant_id_hash: string;
             complainant_pii_enc_b64: string;
             /** @default false */

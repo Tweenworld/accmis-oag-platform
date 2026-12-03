@@ -297,6 +297,13 @@ CREATE TABLE recovery_ledger_entries (
 );
 
 -- 12. CERTIFICATES OF GOOD STANDING (CoGS) & IFMIS FEE RECONCILIATION 
+CREATE SEQUENCE cogs_certificate_serial_seq
+    AS INT
+    START WITH 1
+    MINVALUE 1
+    MAXVALUE 99999
+    CYCLE; -- Cycles yearly via application logic
+
 CREATE TABLE cogs_requests (
     cogs_id UUID PRIMARY KEY DEFAULT uuidv7(),
     advocate_id UUID NOT NULL REFERENCES advocates(advocate_id),

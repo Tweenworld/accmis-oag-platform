@@ -172,6 +172,7 @@ components:
           type: string
           default: NAIROBI_HQ
         complainant_id_hash:
+          description: Compatibility field. Storage and quota use the verified bearer token’s issuer-managed complainant_id_hash (64 hexadecimal characters).
           type: string
           minLength: 64
           maxLength: 64
@@ -711,6 +712,16 @@ paths:
       summary: Dual-custody Bates-stamped E-Discovery subpoena export (R34)
       parameters:
         - $ref: "#/components/parameters/IdempotencyKey"
+        - name: X-Subpoena-Approval
+          in: header
+          required: true
+          description: >
+            Separately signed approver access token for this API. The issuer must
+            grant acr=mfa and an issuer-managed subpoena_export_approval object
+            containing requester_sub, subpoena_reference, and complaint_refs.
+            Caller-editable profile attributes must never populate approval or intake claims.
+          schema:
+            type: string
       requestBody:
         required: true
         content:

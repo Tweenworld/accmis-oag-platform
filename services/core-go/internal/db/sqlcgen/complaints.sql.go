@@ -452,28 +452,31 @@ INSERT INTO ihadr_mediation_notes (
     without_prejudice_notes_enc,
     settlement_offer_kes,
     session_outcome
-) VALUES (
-    $1, $2, $3, $4, $5
-)
+) SELECT $1::uuid, officer_id, $2::bytea,
+    $3::numeric, $4::varchar
+FROM staff_officers
+WHERE officer_id = $5
+  AND keycloak_sub = current_setting('app.user_sub', true)
+  AND role_code = 'MEDIATOR' AND is_active
 RETURNING note_id, complaint_id, mediator_officer_id, session_date, without_prejudice_notes_enc, settlement_offer_kes, session_outcome, created_at
 `
 
 type InsertIHADRMediationNoteParams struct {
 	ComplaintID              uuid.UUID           `json:"complaint_id"`
-	MediatorOfficerID        uuid.UUID           `json:"mediator_officer_id"`
 	WithoutPrejudiceNotesEnc []byte              `json:"without_prejudice_notes_enc"`
 	SettlementOfferKes       decimal.NullDecimal `json:"settlement_offer_kes"`
 	SessionOutcome           string              `json:"session_outcome"`
+	MediatorOfficerID        uuid.UUID           `json:"mediator_officer_id"`
 }
 
 // Executed inside WithRLSContext(MEDIATOR) — Kernel RLS blocks non-mediators
 func (q *Queries) InsertIHADRMediationNote(ctx context.Context, arg InsertIHADRMediationNoteParams) (IhadrMediationNote, error) {
 	row := q.db.QueryRow(ctx, insertIHADRMediationNote,
 		arg.ComplaintID,
-		arg.MediatorOfficerID,
 		arg.WithoutPrejudiceNotesEnc,
 		arg.SettlementOfferKes,
 		arg.SessionOutcome,
+		arg.MediatorOfficerID,
 	)
 	var i IhadrMediationNote
 	err := row.Scan(
@@ -805,6 +808,85 @@ func (q *Queries) SearchAdvocatesFuzzy(ctx context.Context, dollar_1 string) ([]
 		return nil, err
 	}
 	return items, nil
+}
+
+const searchAdvocatesFuzzyWithTrigram = `-- name: SearchAdvocatesFuzzyWithTrigram :many
+SELECT
+    advocate_id,
+    p105_roll_number,
+    full_name,
+    law_firm_reg_no,
+    law_firm_name,
+    office_town,
+    office_building,
+    county_code,
+    lsk_practising_status,
+    is_vip_public_figure,
+    word_similarity(
+        $1::text,
+        full_name || ' ' || COALESCE(law_firm_name, '') || ' ' || COALESCE(office_town, '') || ' ' || COALESCE(office_building, '')
+    )::float8 AS match_score
+FROM advocates
+WHERE $1::text <% (full_name || ' ' || COALESCE(law_firm_name, '') || ' ' || COALESCE(office_town, '') || ' ' || COALESCE(office_building, ''))
+ORDER BY match_score DESC, full_name ASC
+LIMIT 15
+`
+
+type SearchAdvocatesFuzzyWithTrigramRow struct {
+	AdvocateID          uuid.UUID   `json:"advocate_id"`
+	P105RollNumber      string      `json:"p105_roll_number"`
+	FullName            string      `json:"full_name"`
+	LawFirmRegNo        pgtype.Text `json:"law_firm_reg_no"`
+	LawFirmName         pgtype.Text `json:"law_firm_name"`
+	OfficeTown          pgtype.Text `json:"office_town"`
+	OfficeBuilding      pgtype.Text `json:"office_building"`
+	CountyCode          pgtype.Int4 `json:"county_code"`
+	LskPractisingStatus string      `json:"lsk_practising_status"`
+	IsVipPublicFigure   bool        `json:"is_vip_public_figure"`
+	MatchScore          float64     `json:"match_score"`
+}
+
+// Bilingual trigram fuzzy search with local threshold setting (0.30).
+// SET LOCAL is transaction-scoped and automatically rolled back.
+func (q *Queries) SearchAdvocatesFuzzyWithTrigram(ctx context.Context, dollar_1 string) ([]SearchAdvocatesFuzzyWithTrigramRow, error) {
+	rows, err := q.db.Query(ctx, searchAdvocatesFuzzyWithTrigram, dollar_1)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []SearchAdvocatesFuzzyWithTrigramRow{}
+	for rows.Next() {
+		var i SearchAdvocatesFuzzyWithTrigramRow
+		if err := rows.Scan(
+			&i.AdvocateID,
+			&i.P105RollNumber,
+			&i.FullName,
+			&i.LawFirmRegNo,
+			&i.LawFirmName,
+			&i.OfficeTown,
+			&i.OfficeBuilding,
+			&i.CountyCode,
+			&i.LskPractisingStatus,
+			&i.IsVipPublicFigure,
+			&i.MatchScore,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const setLocalSearchThreshold = `-- name: SetLocalSearchThreshold :exec
+SELECT set_config('pg_trgm.word_similarity_threshold', '0.30', true)
+`
+
+func (q *Queries) SetLocalSearchThreshold(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, setLocalSearchThreshold)
+	return err
 }
 
 const signCoIAttestation = `-- name: SignCoIAttestation :one
