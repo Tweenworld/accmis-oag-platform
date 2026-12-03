@@ -807,6 +807,62 @@ func (q *Queries) SearchAdvocatesFuzzy(ctx context.Context, dollar_1 string) ([]
 	return items, nil
 }
 
+const searchAdvocatesFuzzyWithTrigram = `-- name: SearchAdvocatesFuzzyWithTrigram :many
+SELECT
+    advocate_id,
+    p105_roll_number,
+    full_name,
+    law_firm_reg_no,
+    law_firm_name,
+    office_town,
+    office_building,
+    county_code,
+    lsk_practising_status,
+    is_vip_public_figure,
+    word_similarity(
+        $1::text,
+        full_name || ' ' || COALESCE(law_firm_name, '') || ' ' || COALESCE(office_town, '') || ' ' || COALESCE(office_building, '')
+    )::float8 AS match_score
+FROM advocates
+WHERE $1::text <% (full_name || ' ' || COALESCE(law_firm_name, '') || ' ' || COALESCE(office_town, '') || ' ' || COALESCE(office_building, ''))
+ORDER BY match_score DESC, full_name ASC
+LIMIT 15
+`
+
+// Bilingual trigram fuzzy search with local threshold setting (0.30).
+// Pair with SET LOCAL pg_trgm.word_similarity_threshold = 0.30 in the calling transaction.
+func (q *Queries) SearchAdvocatesFuzzyWithTrigram(ctx context.Context, dollar_1 string) ([]SearchAdvocatesFuzzyRow, error) {
+	rows, err := q.db.Query(ctx, searchAdvocatesFuzzyWithTrigram, dollar_1)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []SearchAdvocatesFuzzyRow{}
+	for rows.Next() {
+		var i SearchAdvocatesFuzzyRow
+		if err := rows.Scan(
+			&i.AdvocateID,
+			&i.P105RollNumber,
+			&i.FullName,
+			&i.LawFirmRegNo,
+			&i.LawFirmName,
+			&i.OfficeTown,
+			&i.OfficeBuilding,
+			&i.CountyCode,
+			&i.LskPractisingStatus,
+			&i.IsVipPublicFigure,
+			&i.MatchScore,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const signCoIAttestation = `-- name: SignCoIAttestation :one
 UPDATE complaints
 SET coi_attestation_signed_at = NOW(),

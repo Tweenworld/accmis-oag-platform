@@ -158,3 +158,33 @@ func (q *Queries) InsertCoGSRequest(ctx context.Context, arg InsertCoGSRequestPa
 	)
 	return i, err
 }
+
+const getCoGSRequestByID = `-- name: GetCoGSRequestByID :one
+SELECT cogs_id, advocate_id, certificate_serial, ecitizen_payment_ref, application_fee_kes, ifmis_reconciled_at, status, denial_reason_code, decided_by_counsel_id, signed_pdf_worm_key, qr_cbor_signature_hex, issued_at, expires_at, created_at FROM cogs_requests WHERE cogs_id = $1
+`
+
+type GetCoGSRequestByIDParams struct {
+	CogsID uuid.UUID `json:"cogs_id"`
+}
+
+func (q *Queries) GetCoGSRequestByID(ctx context.Context, cogsID uuid.UUID) (CogsRequest, error) {
+	row := q.db.QueryRow(ctx, getCoGSRequestByID, cogsID)
+	var i CogsRequest
+	err := row.Scan(
+		&i.CogsID,
+		&i.AdvocateID,
+		&i.CertificateSerial,
+		&i.EcitizenPaymentRef,
+		&i.ApplicationFeeKes,
+		&i.IfmisReconciledAt,
+		&i.Status,
+		&i.DenialReasonCode,
+		&i.DecidedByCounselID,
+		&i.SignedPdfWormKey,
+		&i.QrCborSignatureHex,
+		&i.IssuedAt,
+		&i.ExpiresAt,
+		&i.CreatedAt,
+	)
+	return i, err
+}

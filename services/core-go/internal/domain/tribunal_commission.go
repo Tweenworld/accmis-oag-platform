@@ -4,11 +4,13 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
 
 var (
 	ErrInsufficientCommissionQuorum = errors.New("ERR_INSUFFICIENT_QUORUM: Advocates Act s.53(2) requires at least 3 distinct Commissioners")
 	ErrInvalidCommissionResolution  = errors.New("ERR_INVALID_RESOLUTION: unrecognized Commission sitting order")
+	ErrInvalidSuspensionDates       = errors.New("ERR_INVALID_SUSPENSION_DATES: effective_until must be after effective_from")
 )
 
 type GazetteNoticePayload struct {
@@ -21,6 +23,24 @@ type GazetteNoticePayload struct {
 	SanctionType    string `json:"sanction_type"`
 	EffectiveFrom   string `json:"effective_from"`
 	EffectiveUntil  string `json:"effective_until,omitempty"`
+}
+
+// ValidateGazetteNoticePayload validates the gazette notice payload including date ordering (N19).
+func ValidateGazetteNoticePayload(p GazetteNoticePayload) error {
+	if p.SanctionType == "SUSPENSION" && p.EffectiveUntil != "" {
+		from, err := time.Parse("2006-01-02", p.EffectiveFrom)
+		if err != nil {
+			return fmt.Errorf("ERR_INVALID_EFFECTIVE_FROM: %w", err)
+		}
+		until, err := time.Parse("2006-01-02", p.EffectiveUntil)
+		if err != nil {
+			return fmt.Errorf("ERR_INVALID_EFFECTIVE_UNTIL: %w", err)
+		}
+		if !until.After(from) {
+			return ErrInvalidSuspensionDates
+		}
+	}
+	return nil
 }
 
 // ValidateCommissionQuorum enforces >=3 unique authenticated Commissioner subjects (R01).

@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -21,7 +23,7 @@ import (
 	pgxvec "github.com/pgvector/pgvector-go/pgx"
 	"go.temporal.io/sdk/client"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/keepalive"
 )
 
@@ -32,12 +34,52 @@ func envOr(k, fallback string) string {
 	return fallback
 }
 
+func loadGRPCCredentials() (credentials.TransportCredentials, error) {
+	// In production, require mTLS. Allow insecure only via explicit opt-in for local dev.
+	if os.Getenv("GRPC_INSECURE") == "1" {
+		return credentials.NewTLS(&tls.Config{InsecureSkipVerify: true}), nil
+	}
+
+	certFile := os.Getenv("GRPC_CLIENT_CERT_FILE")
+	keyFile := os.Getenv("GRPC_CLIENT_KEY_FILE")
+	caFile := os.Getenv("GRPC_CA_CERT_FILE")
+
+	if certFile == "" || keyFile == "" || caFile == "" {
+		return nil, errors.New("GRPC_CLIENT_CERT_FILE, GRPC_CLIENT_KEY_FILE, and GRPC_CA_CERT_FILE are required for mTLS (set GRPC_INSECURE=1 only for local development)")
+	}
+
+	cert, err := tls.LoadX509KeyPair(certFile, keyFile)
+	if err != nil {
+		return nil, err
+	}
+
+	caCert, err := os.ReadFile(caFile)
+	if err != nil {
+		return nil, err
+	}
+	caPool := x509.NewCertPool()
+	if !caPool.AppendCertsFromPEM(caCert) {
+		return nil, errors.New("failed to parse CA certificate")
+	}
+
+	return credentials.NewTLS(&tls.Config{
+		Certificates: []tls.Certificate{cert},
+		RootCAs:      caPool,
+		MinVersion:   tls.VersionTLS12,
+	}), nil
+}
+
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	dbCfg, err := pgxpool.ParseConfig(envOr("DATABASE_URL", "postgres://accmis_app_user:dev_app_rls_secret@postgres:5432/accmis_sovereign?sslmode=disable"))
+	dbURL := os.Getenv("DATABASE_URL")
+	if dbURL == "" {
+		logger.Error("DATABASE_URL environment variable is required but not set")
+		os.Exit(1)
+	}
+	dbCfg, err := pgxpool.ParseConfig(dbURL)
 	if err != nil {
 		logger.Error("parse DATABASE_URL", "err", err)
 		os.Exit(1)
@@ -57,9 +99,15 @@ func main() {
 	}
 	defer pool.Close()
 
+	grpcCreds, err := loadGRPCCredentials()
+	if err != nil {
+		logger.Error("load gRPC credentials", "err", err)
+		os.Exit(1)
+	}
+
 	grpcConn, err := grpc.NewClient(
 		envOr("RUST_VAULT_GRPC_ADDR", "crypto-vault-rust:50051"),
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithTransportCredentials(grpcCreds),
 		grpc.WithKeepaliveParams(keepalive.ClientParameters{
 			Time:                30 * time.Second,
 			Timeout:             10 * time.Second,

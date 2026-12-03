@@ -2,11 +2,17 @@ package db
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+var (
+	ErrInvalidSecurityRole  = errors.New("ERR_INVALID_SECURITY_ROLE")
+	ErrMissingActorSubject  = errors.New("ERR_MISSING_ACTOR_SUBJECT")
 )
 
 // ActorClaims represents the authenticated Keycloak 26.8.2 OIDC/FIDO2 identity.
@@ -41,11 +47,11 @@ func IsRLSRole(role string) bool {
 // with `PROSECUTOR` or `COUNSEL` automatically yields 0 rows at the kernel level (R06).
 func WithRLSContext(ctx context.Context, pool *pgxpool.Pool, claims ActorClaims, fn func(tx pgx.Tx) error) error {
 	normalizedRole := strings.ToUpper(strings.TrimSpace(claims.Role))
-	if !IsRLSRole(normalizedRole) {
-		return fmt.Errorf("ERR_INVALID_SECURITY_ROLE: unrecognized role %q", claims.Role)
+	if !allowedRLSRoles[normalizedRole] {
+		return fmt.Errorf("%w: unrecognized role %q", ErrInvalidSecurityRole, claims.Role)
 	}
 	if strings.TrimSpace(claims.Subject) == "" {
-		return fmt.Errorf("ERR_MISSING_ACTOR_SUBJECT: authenticated subject required")
+		return ErrMissingActorSubject
 	}
 
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{

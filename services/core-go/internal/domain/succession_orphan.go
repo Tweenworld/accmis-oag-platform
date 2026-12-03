@@ -57,6 +57,13 @@ func BuildOrphanedReceivershipCluster(
 	default:
 		return OrphanedReceivershipPlan{}, ErrAdvocateNotOrphaned
 	}
+	// N17: Validate year and sequence before constructing docket reference
+	if year < 2000 || year > 2100 {
+		return OrphanedReceivershipPlan{}, fmt.Errorf("ERR_INVALID_YEAR: year must be between 2000 and 2100")
+	}
+	if sequence < 0 || sequence > 999 {
+		return OrphanedReceivershipPlan{}, fmt.Errorf("ERR_INVALID_SEQUENCE: sequence must be 0-999 (3-digit format)")
+	}
 	return OrphanedReceivershipPlan{
 		MasterDocketRef: fmt.Sprintf("MASTER-ACC/%04d/%03d", year, sequence),
 		AdvocateP105:    advocateP105,

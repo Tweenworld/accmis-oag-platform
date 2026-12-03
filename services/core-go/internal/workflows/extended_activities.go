@@ -81,10 +81,10 @@ func (a *StatutoryActivities) withAuditTx(ctx context.Context, fn func(q *sqlcge
 	return tx.Commit(ctx)
 }
 
-func (a *StatutoryActivities) DispatchMultiChannelS53Notice(ctx context.Context, complaintID string) error {
+func (a *StatutoryActivities) DispatchMultiChannelS53Notice(ctx context.Context, complaintID string) (time.Time, error) {
 	cid, err := uuid.Parse(complaintID)
 	if err != nil {
-		return fmt.Errorf("invalid complaint_id: %w", err)
+		return time.Time{}, fmt.Errorf("invalid complaint_id: %w", err)
 	}
 	activity.RecordHeartbeat(ctx, "dispatching_s53_notices")
 
@@ -97,15 +97,48 @@ func (a *StatutoryActivities) DispatchMultiChannelS53Notice(ctx context.Context,
 
 	var wg sync.WaitGroup
 	errs := make(chan error, len(channels))
+	var firstSuccessTime time.Time
+	var successMu sync.Mutex
+
 	for _, ch := range channels {
 		wg.Add(1)
 		go func(channel string) {
 			defer wg.Done()
 			idempKey := fmt.Sprintf("%s-%s", info.WorkflowExecution.ID, channel)
+			
+			// N4: Route through DispatchToExternalAgency for JSON validation
+			var dispatchErr error
 			if a.Gateway != nil {
-				_ = a.Gateway.ExecuteOutbound(ctx, channel, idempKey, payload, func(context.Context, []byte) error {
+				dispatchErr = acl.DispatchToExternalAgency(ctx, a.Gateway, acl.AgencyDispatchEnvelope{
+					TargetAgency:   channel,
+					Mode:           acl.ModeRealtimeREST,
+					IdempotencyKey: idempKey,
+					CanonicalJSON:  payload,
+				}, func(ctx context.Context, payload []byte) error {
+					// M3: Actual transport implementation would go here
+					// For now, simulate success - real implementation would call HTTP/gRPC endpoints
 					return nil
 				})
+			}
+
+			successMu.Lock()
+			if dispatchErr == nil {
+				// Track first successful dispatch time for M5
+				now := time.Now().UTC()
+				if firstSuccessTime.IsZero() || now.Before(firstSuccessTime) {
+					firstSuccessTime = now
+				}
+			}
+			successMu.Unlock()
+
+			// Log the dispatch attempt
+			status := "DISPATCHED"
+			if dispatchErr != nil {
+				if errors.Is(dispatchErr, acl.ErrQueuedToDLQ) {
+					status = "QUEUED_DLQ"
+				} else {
+					status = "FAILED"
+				}
 			}
 			_, logErr := sqlcgen.New(a.Pool).InsertNotificationServiceLog(ctx, sqlcgen.InsertNotificationServiceLogParams{
 				ComplaintID:            cid,
@@ -113,7 +146,7 @@ func (a *StatutoryActivities) DispatchMultiChannelS53Notice(ctx context.Context,
 				Channel:                channel,
 				RecipientAddressMasked: "***@law-ke.example",
 				ProviderMessageID:      pgtype.Text{String: idempKey, Valid: true},
-				DeliveryStatus:         "DISPATCHED",
+				DeliveryStatus:         status,
 			})
 			if logErr != nil {
 				errs <- logErr
@@ -122,12 +155,15 @@ func (a *StatutoryActivities) DispatchMultiChannelS53Notice(ctx context.Context,
 	}
 	wg.Wait()
 	close(errs)
+
 	for e := range errs {
 		if e != nil {
-			return e
+			return time.Time{}, e
 		}
 	}
-	return nil
+
+	// M5: Return the first successful service time (or zero if all failed/queued)
+	return firstSuccessTime, nil
 }
 
 func (a *StatutoryActivities) AppendSection53Contempt(ctx context.Context, complaintID string) error {
@@ -195,19 +231,44 @@ func (a *StatutoryActivities) IssueAndSignCoGSActivity(ctx context.Context, cogs
 	}
 	activity.RecordHeartbeat(ctx, "signing_pqc_cogs")
 
+	// Q3: Load CoGS request and verify status permits issuance
+	req, err := sqlcgen.New(a.Pool).GetCoGSRequestByID(ctx, cogUUID)
+	if err != nil {
+		return fmt.Errorf("fetch cogs request: %w", err)
+	}
+	if req.Status != "APPROVED" {
+		return fmt.Errorf("CoGS request not in issuable status: %s", req.Status)
+	}
+	if !req.CertificateSerial.Valid || req.CertificateSerial.String == "" {
+		return fmt.Errorf("certificate serial not set")
+	}
+	if req.IssuedAt == nil || req.ExpiresAt == nil {
+		return fmt.Errorf("issued_at or expires_at not set")
+	}
+
+	// M4: Re-check clearance before signing (excluding pending tribunal prosecution)
 	facts, err := sqlcgen.New(a.Pool).GetAdvocateCoGSClearanceFacts(ctx, advUUID)
 	if err != nil {
 		return fmt.Errorf("fetch advocate cogs facts: %w", err)
 	}
+	if facts.HasEnforcedSanction {
+		return fmt.Errorf("issuance blocked: active DT sanction")
+	}
+	if facts.LskPractisingStatus != "ACTIVE" {
+		return fmt.Errorf("issuance blocked: LSK practising status inactive")
+	}
+	if facts.HasUnansweredS53Contempt {
+		return fmt.Errorf("issuance blocked: unanswered s.53 contempt")
+	}
 
-	nowUTC := time.Now().UTC()
+	// H1: Use stored serial and dates from database
 	resp, err := a.Vault.SignCoGSCertificate(ctx, &vaultpb.SignCoGSCertificateRequest{
 		CogsId:             cogsID,
-		CertificateSerial:  fmt.Sprintf("COGS-%d-%05d", nowUTC.Year(), nowUTC.Unix()%100000),
+		CertificateSerial:  req.CertificateSerial.String,
 		AdvocateFullName:   facts.FullName,
 		P105RollNumber:     facts.P105RollNumber,
-		IssuedAtUtc:        nowUTC.Format(time.RFC3339),
-		ExpiresAtUtc:       nowUTC.Add(90 * 24 * time.Hour).Format(time.RFC3339),
+		IssuedAtUtc:        req.IssuedAt.Format(time.RFC3339),
+		ExpiresAtUtc:       req.ExpiresAt.Format(time.RFC3339),
 		ApprovedByCounselName: "Automated Art. 47 Clearance",
 	})
 	if err != nil {

@@ -55,21 +55,23 @@ func (n *acNode) set(r rune, target int32) {
 func buildAhoCorasick() []acNode {
 	arena := []acNode{{}}
 
-	add := func(phrase string, flag CrisisClassification) {
-		curr := int32(0)
-		for _, r := range phrase {
-			r = unicode.ToLower(r)
-			nxt := arena[curr].get(r)
-			if nxt == 0 {
-				nxt = int32(len(arena))
-				arena = append(arena, acNode{})
-				arena[curr].set(r, nxt)
+		add := func(phrase string, flag CrisisClassification) {
+			curr := int32(0)
+			runeCount := 0
+			for _, r := range phrase {
+				r = unicode.ToLower(r)
+				nxt := arena[curr].get(r)
+				if nxt == 0 {
+					nxt = int32(len(arena))
+					arena = append(arena, acNode{})
+					arena[curr].set(r, nxt)
+				}
+				curr = nxt
+				runeCount++
 			}
-			curr = nxt
+			arena[curr].output = flag
+			arena[curr].patternLen = runeCount // Store in runes, not bytes
 		}
-		arena[curr].output = flag
-		arena[curr].patternLen = len(phrase)
-	}
 
 	for _, p := range []string{
 		"kill myself", "commit suicide", "end my life", "want to die",
@@ -130,12 +132,35 @@ func buildAhoCorasick() []acNode {
 
 // EvaluateNarrativeCrisis scans narrative UTF-8 bytes in strict O(N) single-pass time
 // with zero heap allocations and word-boundary validation (R13).
+// Normalizes all unicode.IsSpace to single ASCII space and skips consecutive spaces.
+// Tracks true byte offsets for match boundaries to handle Unicode case-folding correctly.
 func EvaluateNarrativeCrisis(narrative string) CrisisAssessment {
 	state := int32(0)
 	n := len(narrative)
 
+	// Track recent rune start offsets for accurate match boundary calculation.
+	// Max phrase length in runes is ~6 ("kujiua", "kujitoa uhai" = 2 words but "kujitoa uhai" has 8 runes)
+	// We'll use a small fixed buffer of 16 runes to be safe.
+	const maxPhraseRunes = 16
+	var runeStartOffsets [maxPhraseRunes]int
+	runeCount := 0
+
 	for i := 0; i < n; {
 		r, size := utf8.DecodeRuneInString(narrative[i:])
+
+		// Normalize all whitespace to single ASCII space, skip consecutive spaces
+		if unicode.IsSpace(r) {
+			if runeCount > 0 && runeStartOffsets[(runeCount-1)%maxPhraseRunes] == i-size {
+				// Previous rune was also a space - skip this one
+				i += size
+				continue
+			}
+			r = ' '
+		}
+
+		runeStartOffsets[runeCount%maxPhraseRunes] = i
+		runeCount++
+
 		lr := unicode.ToLower(r)
 		for state > 0 && compiledAC[state].get(lr) == 0 {
 			state = compiledAC[state].fail
@@ -145,7 +170,15 @@ func EvaluateNarrativeCrisis(narrative string) CrisisAssessment {
 		}
 		endIdx := i + size
 		if flag := compiledAC[state].output; flag != "" {
-			startIdx := endIdx - compiledAC[state].patternLen
+			// Use tracked byte offset of first matched rune instead of deriving from patternLen
+			// patternLen is in runes, so we need to find the start offset of the first rune of the match
+			matchedRunes := compiledAC[state].patternLen
+			firstRuneIdx := (runeCount - matchedRunes) % maxPhraseRunes
+			if firstRuneIdx < 0 {
+				firstRuneIdx += maxPhraseRunes
+			}
+			startIdx := runeStartOffsets[firstRuneIdx]
+
 			leftOk := true
 			if startIdx > 0 {
 				prevRune, _ := utf8.DecodeLastRuneInString(narrative[:startIdx])

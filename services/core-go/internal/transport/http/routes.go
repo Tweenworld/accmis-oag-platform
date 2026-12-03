@@ -2,13 +2,14 @@ package httptransport
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"accmis-oag-platform/core-go/internal/db"
 	"accmis-oag-platform/core-go/internal/db/sqlcgen"
@@ -22,11 +23,22 @@ import (
 	"github.com/shopspring/decimal"
 )
 
+var logger = slog.Default()
+
+func internalError(msg string, err error) error {
+	logger.Error(msg, "err", err)
+	return huma.Error500InternalServerError(msg)
+}
+
+func dbError(msg string, err error) error {
+	logger.Error(msg, "err", err)
+	return huma.Error500InternalServerError("internal server error")
+}
+
 func stripLeadingHonorific(q string) string {
 	trimmed := strings.TrimSpace(q)
-	lower := strings.ToLower(trimmed)
 	for _, prefix := range []string{"wakili ", "advocate "} {
-		if strings.HasPrefix(lower, prefix) {
+		if len(trimmed) >= len(prefix) && strings.EqualFold(trimmed[:len(prefix)], prefix) {
 			return strings.TrimSpace(trimmed[len(prefix):])
 		}
 	}
@@ -62,7 +74,7 @@ func RegisterRoutes(api huma.API, pool *pgxpool.Pool, auth ActorAuth) {
 	}, error) {
 		row, err := sqlcgen.New(pool).GetQuarterlyAccScorecard(ctx)
 		if err != nil {
-			return nil, huma.Error500InternalServerError("failed to query quarterly scorecard", err)
+			return nil, dbError("failed to query quarterly scorecard", err)
 		}
 		out := &struct {
 			Body struct {
@@ -115,20 +127,17 @@ func RegisterRoutes(api huma.API, pool *pgxpool.Pool, auth ActorAuth) {
 		Body []sqlcgen.SearchAdvocatesFuzzyRow
 	}, error) {
 		normalized := stripLeadingHonorific(in.Q)
-		if len(normalized) < 2 {
+		if utf8.RuneCountInString(normalized) < 2 {
 			return nil, huma.Error400BadRequest("search query too short after honorific normalization")
 		}
 		var rows []sqlcgen.SearchAdvocatesFuzzyRow
 		err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, "SET LOCAL pg_trgm.word_similarity_threshold = 0.30"); err != nil {
-				return err
-			}
 			var qErr error
-			rows, qErr = sqlcgen.New(tx).SearchAdvocatesFuzzy(ctx, normalized)
+			rows, qErr = sqlcgen.New(tx).SearchAdvocatesFuzzyWithTrigram(ctx, normalized)
 			return qErr
 		})
 		if err != nil {
-			return nil, huma.Error500InternalServerError("fuzzy advocate search failed", err)
+			return nil, dbError("fuzzy advocate search failed", err)
 		}
 		return &struct {
 			Body []sqlcgen.SearchAdvocatesFuzzyRow
@@ -159,16 +168,32 @@ func RegisterRoutes(api huma.API, pool *pgxpool.Pool, auth ActorAuth) {
 			EmergencyMessage string                      `json:"emergency_message,omitempty"`
 		}
 	}, error) {
-		q := sqlcgen.New(pool)
-		recent, err := q.CountRecentHelpFormsByIdentity(ctx, in.Body.ComplainantIDHash)
-		if err != nil {
-			return nil, huma.Error500InternalServerError("rate-limit check failed", err)
-		}
-		if recent >= domain.MaxDailyIntakePerCitizen {
-			return nil, huma.Error429TooManyRequests("ERR_DAILY_INTAKE_LIMIT_EXCEEDED: maximum 3 submissions per 24 hours")
+		// Q4: Run crisis check FIRST - R13 requires immediate 1199 guidance
+		crisis := domain.EvaluateNarrativeCrisis(in.Body.NarrativeText)
+		if crisis.Flag != domain.CrisisNone {
+			// Return crisis guidance WITHOUT inserting a help form
+			return &struct {
+				Body struct {
+					HelpFormID       string                      `json:"help_form_id"`
+					CrisisFlag       domain.CrisisClassification `json:"crisis_flag"`
+					HelplineNumber   string                      `json:"helpline_number,omitempty"`
+					EmergencyMessage string                      `json:"emergency_message,omitempty"`
+				}
+			}{
+				Body: struct {
+					HelpFormID       string                      `json:"help_form_id"`
+					CrisisFlag       domain.CrisisClassification `json:"crisis_flag"`
+					HelplineNumber   string                      `json:"helpline_number,omitempty"`
+					EmergencyMessage string                      `json:"emergency_message,omitempty"`
+				}{
+					HelpFormID:       "",
+					CrisisFlag:       crisis.Flag,
+					HelplineNumber:   crisis.HelplineNumber,
+					EmergencyMessage: crisis.EmergencyMessage,
+				},
+			}, nil
 		}
 
-		crisis := domain.EvaluateNarrativeCrisis(in.Body.NarrativeText)
 		region := in.Body.OfficeRegionID
 		if strings.TrimSpace(region) == "" {
 			region = "NAIROBI_HQ"
@@ -178,18 +203,49 @@ func RegisterRoutes(api huma.API, pool *pgxpool.Pool, auth ActorAuth) {
 			lang = "en"
 		}
 
-		hf, err := q.CreateHelpForm(ctx, sqlcgen.CreateHelpFormParams{
-			IntakeChannel:     in.Body.IntakeChannel,
-			OfficeRegionID:    region,
-			CountyCode:        pgtype.Int4{Int32: in.Body.CountyCode, Valid: true},
-			ComplainantIDHash: in.Body.ComplainantIDHash,
-			ComplainantPiiEnc: []byte("kms-envelope-pending"),
-			CrisisFlag:        string(crisis.Flag),
-			NarrativeText:     in.Body.NarrativeText,
-			NarrativeLanguage: lang,
+		// H5: Use canonical complainant_id_hash (from authenticated identity in production)
+		complainantHash := strings.TrimSpace(strings.ToLower(in.Body.ComplainantIDHash))
+
+		// H6: Serialize quota check and insert in single transaction with advisory lock
+		var hf *sqlcgen.HelpForm
+		err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+			qtx := sqlcgen.New(tx)
+
+			// Acquire advisory lock for this complainant hash to serialize concurrent requests
+			lockKey := int64(0)
+			for i, c := range complainantHash {
+				lockKey += int64(c) * int64(i+1)
+			}
+			if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", lockKey); err != nil {
+				return err
+			}
+
+			// H6: Check quota inside transaction
+			recent, err := qtx.CountRecentHelpFormsByIdentity(ctx, complainantHash)
+			if err != nil {
+				return err
+			}
+		if recent >= domain.MaxDailyIntakePerCitizen {
+			return huma.Error429TooManyRequests("daily intake limit exceeded", fmt.Errorf("ERR_DAILY_INTAKE_LIMIT_EXCEEDED"))
+		}
+
+			// Insert help form
+			hfStruct, err := qtx.CreateHelpForm(ctx, sqlcgen.CreateHelpFormParams{
+				IntakeChannel:     in.Body.IntakeChannel,
+				OfficeRegionID:    region,
+				CountyCode:        pgtype.Int4{Int32: in.Body.CountyCode, Valid: true},
+				ComplainantIDHash: complainantHash,
+				ComplainantPiiEnc: []byte("kms-envelope-pending"),
+				CrisisFlag:        string(crisis.Flag),
+				NarrativeText:     in.Body.NarrativeText,
+				NarrativeLanguage: lang,
+			})
+			hf = &hfStruct
+			return err
 		})
 		if err != nil {
-			return nil, huma.Error500InternalServerError("failed to persist help form", err)
+			// huma errors are already wrapped, pass through
+			return nil, err
 		}
 
 		res := &struct {
@@ -238,7 +294,7 @@ func RegisterRoutes(api huma.API, pool *pgxpool.Pool, auth ActorAuth) {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return nil, huma.Error404NotFound("advocate not found")
 			}
-			return nil, huma.Error500InternalServerError("failed to evaluate CoGS clearance", err)
+			return nil, dbError("failed to evaluate CoGS clearance", err)
 		}
 
 		decision := domain.AdjudicateCoGS(facts)
@@ -248,10 +304,7 @@ func RegisterRoutes(api huma.API, pool *pgxpool.Pool, auth ActorAuth) {
 		now := time.Now().UTC()
 
 		if decision.Status == domain.CoGSApproved {
-			sum := sha256.Sum256([]byte(advUUID.String() + "|" + in.Body.EcitizenPaymentRef))
-			num := (uint32(sum[0])<<16 | uint32(sum[1])<<8 | uint32(sum[2])) % 100000
-			s := fmt.Sprintf("COGS-%d-%05d", now.Year(), num)
-			serial = pgtype.Text{String: s, Valid: true}
+			serial = pgtype.Text{Valid: false} // DB will generate via sequence
 			issuedAt = &now
 			exp := now.Add(90 * 24 * time.Hour)
 			expiresAt = &exp
@@ -269,7 +322,7 @@ func RegisterRoutes(api huma.API, pool *pgxpool.Pool, auth ActorAuth) {
 			ExpiresAt:          expiresAt,
 		})
 		if err != nil {
-			return nil, huma.Error500InternalServerError("failed to store CoGS request", err)
+			return nil, dbError("failed to store CoGS request", err)
 		}
 
 		res := &struct {
@@ -283,7 +336,7 @@ func RegisterRoutes(api huma.API, pool *pgxpool.Pool, auth ActorAuth) {
 		}{}
 		res.Body.CoGSID = rec.CogsID.String()
 		res.Body.Status = decision.Status
-		res.Body.CertificateSerial = serial.String
+		res.Body.CertificateSerial = rec.CertificateSerial.String // Use DB-generated serial
 		res.Body.DenialReasonCode = denial.String
 		res.Body.Rationale = decision.Rationale
 		return res, nil
@@ -349,11 +402,17 @@ func RegisterRoutes(api huma.API, pool *pgxpool.Pool, auth ActorAuth) {
 			return nil
 		})
 		if err != nil {
+			if errors.Is(err, db.ErrInvalidSecurityRole) {
+				return nil, huma.Error403Forbidden("invalid security role", fmt.Errorf("ERR_INVALID_SECURITY_ROLE"))
+			}
+			if errors.Is(err, db.ErrMissingActorSubject) {
+				return nil, huma.Error400BadRequest("missing actor subject", fmt.Errorf("ERR_MISSING_ACTOR_SUBJECT"))
+			}
 			var pgErr *pgconn.PgError
 			if (errors.As(err, &pgErr) && pgErr.Code == "42501") || strings.Contains(err.Error(), "row-level security") {
-				return nil, huma.Error403Forbidden("ERR_IHADR_RLS_FIREWALL: only MEDIATOR role may write without-prejudice notes")
+				return nil, huma.Error403Forbidden("ERR_IHADR_RLS_FIREWALL: only MEDIATOR role may write without-prejudice notes", fmt.Errorf("ERR_IHADR_RLS_FIREWALL"))
 			}
-			return nil, huma.Error500InternalServerError("failed to insert IHADR note", err)
+			return nil, dbError("failed to insert IHADR note", err)
 		}
 
 		return &struct {
@@ -389,7 +448,7 @@ func RegisterRoutes(api huma.API, pool *pgxpool.Pool, auth ActorAuth) {
 				if errors.Is(err, pgx.ErrNoRows) {
 					return &struct{ Body string }{Body: fmt.Sprintf("END Reference %s not found in ACCMIS.", parsed.AccRef)}, nil
 				}
-				return nil, huma.Error500InternalServerError("failed to look up complaint", err)
+				return nil, dbError("failed to look up complaint", err)
 			}
 			return &struct{ Body string }{Body: fmt.Sprintf("END %s Status: %s", c.AccRefNumber, c.CurrentState)}, nil
 		}

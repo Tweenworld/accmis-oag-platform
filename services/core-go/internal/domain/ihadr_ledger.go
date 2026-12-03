@@ -12,7 +12,15 @@ var (
 	ErrInvalidCurrencyAmount = errors.New("ERR_INVALID_CURRENCY_AMOUNT: amount must be > 0.00")
 	ErrMissingTxReference    = errors.New("ERR_MISSING_TX_REFERENCE: non-custodial M-Pesa/RTGS reference required")
 	ErrOverRecoveryExceeded  = errors.New("ERR_OVER_RECOVERY_EXCEEDED: verified credits exceed total agreed liability")
+	ErrInvalidCurrency       = errors.New("ERR_INVALID_CURRENCY: supported currencies are KES, USD, GBP, EUR")
 )
+
+var supportedCurrencies = map[string]bool{
+	"KES": true,
+	"USD": true,
+	"GBP": true,
+	"EUR": true,
+}
 
 type LedgerEntryInput struct {
 	EntryType           string
@@ -40,8 +48,8 @@ func ComputeNonCustodialLedgerEntry(in LedgerEntryInput, totalLiabilityKES, prio
 	}
 
 	ccy := strings.ToUpper(strings.TrimSpace(in.OriginalCurrency))
-	if len(ccy) != 3 {
-		return ComputedLedgerLine{}, fmt.Errorf("ERR_INVALID_ISO_CURRENCY: %q", in.OriginalCurrency)
+	if !supportedCurrencies[ccy] {
+		return ComputedLedgerLine{}, ErrInvalidCurrency
 	}
 
 	rate := in.CBKExchangeRate
@@ -81,6 +89,11 @@ func ComputeNonCustodialLedgerEntry(in LedgerEntryInput, totalLiabilityKES, prio
 func GenerateSafeHarborSchedule(totalPrincipalKES decimal.Decimal, months int) ([]decimal.Decimal, error) {
 	if !totalPrincipalKES.GreaterThan(decimal.Zero) || months < 1 || months > 36 {
 		return nil, fmt.Errorf("ERR_INVALID_INSTALLMENT_PLAN: principal must be >0 and months 1..36")
+	}
+
+	// N16: Reject principals that are not whole cents (exactly 2 decimal places)
+	if totalPrincipalKES.Mul(decimal.NewFromInt(100)).Truncate(0).Cmp(totalPrincipalKES.Mul(decimal.NewFromInt(100))) != 0 {
+		return nil, fmt.Errorf("ERR_INVALID_INSTALLMENT_PLAN: principal must be whole cents (exactly 2 decimal places)")
 	}
 
 	n := decimal.NewFromInt(int64(months))

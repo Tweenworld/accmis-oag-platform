@@ -2,6 +2,7 @@ package acl
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -12,8 +13,27 @@ import (
 	"github.com/sony/gobreaker/v2"
 )
 
+var ErrQueuedToDLQ = errors.New("ERR_QUEUED_TO_DLQ")
+
 // ResilientAgencyGateway wraps outbound 3-Mode ACL dispatches in lock-free per-agency
 // gobreaker/v2 circuit breakers with automatic NATS JetStream DLQ fallback (R04).
+//
+// Circuit Breaker Settings (per agency):
+// - Name: "accmis-acl-<agency>"
+// - MaxRequests: 2 (half-open state allows 2 requests to test recovery)
+// - Interval: 60 seconds (statistics window for failure counting)
+// - Timeout: 30 seconds (breaker stays open for 30s before transitioning to half-open)
+// - ReadyToTrip: opens breaker after 3 consecutive failures
+//
+// Retry Backoff Policy:
+// The circuit breaker itself does not implement application-level retries.
+// Callers should implement exponential backoff with jitter when receiving
+// ErrQueuedToDLQ or circuit breaker errors:
+//   - Initial interval: 500ms
+//   - Multiplier: 2.0
+//   - Max interval: 30s
+//   - Jitter: ±10%
+// This mirrors Temporal activity retry policy for consistency across the platform.
 type ResilientAgencyGateway struct {
 	js       jetstream.JetStream
 	breakers sync.Map // map[string]*gobreaker.CircuitBreaker[struct{}]
@@ -65,9 +85,12 @@ func (g *ResilientAgencyGateway) ExecuteOutbound(
 		if idempotencyKey != "" {
 			msg.Header.Set("Nats-Msg-Id", idempotencyKey)
 		}
-		if _, dlqErr := g.js.PublishMsg(ctx, msg); dlqErr != nil {
+		pubCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if _, dlqErr := g.js.PublishMsg(pubCtx, msg); dlqErr != nil {
 			return fmt.Errorf("agency %s failed (%w) and DLQ publish failed: %v", agencyName, err, dlqErr)
 		}
+		return ErrQueuedToDLQ
 	}
-	return fmt.Errorf("agency %s dispatch queued to DLQ: %w", agencyName, err)
+	return fmt.Errorf("agency %s dispatch failed and no DLQ available: %w", agencyName, err)
 }

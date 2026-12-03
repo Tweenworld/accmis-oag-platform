@@ -1,6 +1,7 @@
 package workflows
 
 import (
+	"fmt"
 	"time"
 
 	"go.temporal.io/sdk/temporal"
@@ -11,6 +12,11 @@ type SafeHarborPlanInput struct {
 	ComplaintID        string      `json:"complaint_id"`
 	InstallmentDates   []time.Time `json:"installment_dates"`
 	GracePeriodHours   int         `json:"grace_period_hours"` // Default 72h
+}
+
+// InstallmentVerifiedSignal identifies which installment was verified by its due date.
+type InstallmentVerifiedSignal struct {
+	InstallmentDueDate time.Time `json:"installment_due_date"`
 }
 
 const SignalInstallmentVerified = "INSTALLMENT_VERIFIED_SIGNAL"
@@ -43,27 +49,37 @@ func SafeHarborSettlementWorkflow(ctx workflow.Context, in SafeHarborPlanInput) 
 		paid := false
 		sel := workflow.NewSelector(ctx)
 		sel.AddReceive(paidChan, func(c workflow.ReceiveChannel, _ bool) {
-			var ack string
-			c.Receive(ctx, &ack)
-			paid = true
-			cancel()
+			var sig InstallmentVerifiedSignal
+			c.Receive(ctx, &sig)
+			// Only mark paid if the signal matches the current installment's due date
+			if !sig.InstallmentDueDate.IsZero() && sig.InstallmentDueDate.Equal(dueDate) {
+				paid = true
+				cancel()
+			}
+			// Mismatched signals are ignored (discarded)
 		})
 		sel.AddFuture(timer, func(_ workflow.Future) {
-			var ack string
-			if paidChan.ReceiveAsync(&ack) {
-				paid = true
+			var sig InstallmentVerifiedSignal
+			if paidChan.ReceiveAsync(&sig) {
+				if !sig.InstallmentDueDate.IsZero() && sig.InstallmentDueDate.Equal(dueDate) {
+					paid = true
+				}
 			}
 		})
 		sel.Select(ctx)
 
 		var activities *StatutoryActivities
 		if !paid {
-			_ = workflow.ExecuteActivity(actCtx, activities.EscalateDefaultedSettlementActivity, in.ComplaintID).Get(ctx, nil)
+			if err := workflow.ExecuteActivity(actCtx, activities.EscalateDefaultedSettlementActivity, in.ComplaintID).Get(ctx, nil); err != nil {
+				return "", fmt.Errorf("escalate defaulted settlement: %w", err)
+			}
 			return "DEFAULTED_ESCALATED_TO_DT", nil
 		}
 	}
 
 	var activities *StatutoryActivities
-	_ = workflow.ExecuteActivity(actCtx, activities.CloseReconciledComplaintActivity, in.ComplaintID).Get(ctx, nil)
+	if err := workflow.ExecuteActivity(actCtx, activities.CloseReconciledComplaintActivity, in.ComplaintID).Get(ctx, nil); err != nil {
+		return "", fmt.Errorf("close reconciled complaint: %w", err)
+	}
 	return "CLOSED_RECONCILED", nil
 }

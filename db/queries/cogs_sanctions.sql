@@ -34,16 +34,19 @@ INSERT INTO cogs_requests (
     issued_at,
     expires_at
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, $7
+    $1,
+    'COGS-' || EXTRACT(YEAR FROM NOW())::TEXT || '-' || LPAD(NEXTVAL('cogs_certificate_serial_seq')::TEXT, 5, '0'),
+    $2, $3, $4, $5, $6
 )
 RETURNING *;
+
+-- name: GetCoGSRequestByID :one
+SELECT * FROM cogs_requests WHERE cogs_id = $1;
 
 -- name: ApproveCoGSRequest :one
 UPDATE cogs_requests
 SET status = 'APPROVED',
     signed_pdf_worm_key = $2,
-    qr_cbor_signature_hex = $3,
-    issued_at = NOW(),
-    expires_at = NOW() + INTERVAL '90 days'
+    qr_cbor_signature_hex = $3
 WHERE cogs_id = $1
 RETURNING *;

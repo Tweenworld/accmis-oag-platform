@@ -46,7 +46,8 @@ func RegisterVaultRoutes(
 		DefaultStatus: http.StatusCreated,
 		Summary:       "CDR sanitize and seal evidence in SeaweedFS WORM",
 	}, func(ctx context.Context, in *struct {
-		Body struct {
+		ActorSub string `header:"X-Actor-Sub" required:"true"`
+		Body     struct {
 			ComplaintOrHelpformRef     string `json:"complaint_or_helpform_ref" required:"true"`
 			OriginalFilename           string `json:"original_filename" required:"true"`
 			MimeType                   string `json:"mime_type" required:"true"`
@@ -242,14 +243,20 @@ func RegisterVaultRoutes(
 	}, func(ctx context.Context, in *struct {
 		Body struct {
 			Items []struct {
-				ComplaintID  string `json:"complaint_id" format:"uuid" required:"true"`
-				AccRefNumber string `json:"acc_ref_number"`
-				Approved     bool   `json:"approved"`
-				ReviewNotes  string `json:"review_notes"`
+				ComplaintID      string `json:"complaint_id" format:"uuid" required:"true"`
+				AccRefNumber     string `json:"acc_ref_number"`
+				RecommendationID string `json:"recommendation_id" required:"true"`
+				Approved         bool   `json:"approved"`
+				ReviewNotes      string `json:"review_notes"`
 			} `json:"items" required:"true"`
 		}
 	}) (*struct {
 		Body struct {
+			Items []struct {
+				ComplaintID string `json:"complaint_id"`
+				Accepted    bool   `json:"accepted"`
+				Error       string `json:"error,omitempty"`
+			} `json:"items"`
 			Dispatched int `json:"dispatched"`
 			Failed     int `json:"failed"`
 		}
@@ -265,28 +272,52 @@ func RegisterVaultRoutes(
 			return nil, huma.Error503ServiceUnavailable("temporal client unavailable")
 		}
 
+		var results []struct {
+			ComplaintID string `json:"complaint_id"`
+			Accepted    bool   `json:"accepted"`
+			Error       string `json:"error,omitempty"`
+		}
 		dispatched, failed := 0, 0
 		for _, item := range in.Body.Items {
-			sig := workflows.SupervisorApprovalSignal{
-				SupervisorID:   actor.Subject,
-				SupervisorRole: actor.Role,
-				ACR:            actor.ACR,
-				Approved:       item.Approved,
-				ReviewNotes:    item.ReviewNotes,
-			}
-			if err := temporalClient.SignalWorkflow(ctx, "inquiry-"+item.ComplaintID, "", workflows.SignalSupervisorApproval, sig); err != nil {
-				failed++
-			} else {
+sig := workflows.SupervisorApprovalSignal{
+			SupervisorID:      actor.Subject,
+			SupervisorRole:    actor.Role,
+			ACR:               actor.ACR,
+			Approved:          item.Approved,
+			ReviewNotes:       item.ReviewNotes,
+			RecommendationID:  item.RecommendationID,
+		}
+			err := temporalClient.SignalWorkflow(ctx, "inquiry-"+item.ComplaintID, "", workflows.SignalSupervisorApproval, sig)
+			accepted := err == nil
+			if accepted {
 				dispatched++
+				results = append(results, struct {
+					ComplaintID string `json:"complaint_id"`
+					Accepted    bool   `json:"accepted"`
+					Error       string `json:"error,omitempty"`
+				}{ComplaintID: item.ComplaintID, Accepted: true})
+			} else {
+				failed++
+				results = append(results, struct {
+					ComplaintID string `json:"complaint_id"`
+					Accepted    bool   `json:"accepted"`
+					Error       string `json:"error,omitempty"`
+				}{ComplaintID: item.ComplaintID, Accepted: false, Error: err.Error()})
 			}
 		}
 
 		out := &struct {
 			Body struct {
+				Items      []struct {
+					ComplaintID string `json:"complaint_id"`
+					Accepted    bool   `json:"accepted"`
+					Error       string `json:"error,omitempty"`
+				} `json:"items"`
 				Dispatched int `json:"dispatched"`
 				Failed     int `json:"failed"`
 			}
 		}{}
+		out.Body.Items = results
 		out.Body.Dispatched = dispatched
 		out.Body.Failed = failed
 		return out, nil

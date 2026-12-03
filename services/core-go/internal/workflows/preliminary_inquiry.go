@@ -31,17 +31,19 @@ type AdvocateResponseSignal struct {
 }
 
 type MakerRecommendationSignal struct {
+	RecommendationID  string `json:"recommendation_id"`
 	CounselID         string `json:"counsel_id"`
 	TargetDisposition string `json:"target_disposition"`
 	LegalOpinionNotes string `json:"legal_opinion_notes"`
 }
 
 type SupervisorApprovalSignal struct {
-	SupervisorID   string `json:"supervisor_id"`
-	SupervisorRole string `json:"supervisor_role"`
-	ACR            string `json:"acr"`
-	Approved       bool   `json:"approved"`
-	ReviewNotes    string `json:"review_notes"`
+	SupervisorID      string `json:"supervisor_id"`
+	SupervisorRole    string `json:"supervisor_role"`
+	ACR               string `json:"acr"`
+	Approved          bool   `json:"approved"`
+	ReviewNotes       string `json:"review_notes"`
+	RecommendationID  string `json:"recommendation_id"`
 }
 
 type InquiryWorkflowSnapshot struct {
@@ -54,7 +56,7 @@ type InquiryWorkflowSnapshot struct {
 
 // StatutoryActivityContract enforces compile-time type safety between Workflow and Worker.
 type StatutoryActivityContract interface {
-	DispatchMultiChannelS53Notice(ctx context.Context, complaintID string) error
+	DispatchMultiChannelS53Notice(ctx context.Context, complaintID string) (time.Time, error)
 	AppendSection53Contempt(ctx context.Context, complaintID string) error
 	TransitionToAwaitingSupervisor(ctx context.Context, complaintID string) error
 	ApplyApprovedDisposition(ctx context.Context, complaintID, disposition, approverID string) error
@@ -93,8 +95,14 @@ func PreliminaryInquiryWorkflow(ctx workflow.Context, in PreliminaryInquiryInput
 	})
 
 	var activities *StatutoryActivities
-	if err := workflow.ExecuteActivity(actCtx, activities.DispatchMultiChannelS53Notice, in.ComplaintID).Get(ctx, nil); err != nil {
+	var serviceTime time.Time
+	if err := workflow.ExecuteActivity(actCtx, activities.DispatchMultiChannelS53Notice, in.ComplaintID).Get(ctx, &serviceTime); err != nil {
 		return "", fmt.Errorf("dispatch s53 notice: %w", err)
+	}
+
+	// M5: Set deadline from successful service time, not workflow initialization
+	if !serviceTime.IsZero() {
+		state.DeadlineUTC = serviceTime.Add(time.Duration(windowDays) * 24 * time.Hour)
 	}
 
 	state.Phase = "AWAITING_ADVOCATE_S53_REPLY"
@@ -141,7 +149,7 @@ func PreliminaryInquiryWorkflow(ctx workflow.Context, in PreliminaryInquiryInput
 		var rec MakerRecommendationSignal
 		makerChan.Receive(ctx, &rec)
 
-		if rec.CounselID == "" || rec.TargetDisposition == "" {
+		if rec.CounselID == "" || rec.TargetDisposition == "" || rec.RecommendationID == "" {
 			continue
 		}
 
@@ -154,6 +162,12 @@ func PreliminaryInquiryWorkflow(ctx workflow.Context, in PreliminaryInquiryInput
 		for {
 			var approval SupervisorApprovalSignal
 			checkerChan.Receive(ctx, &approval)
+
+			// M6: Bind approval to the recommendation it reviewed
+			if approval.RecommendationID != rec.RecommendationID {
+				logger.Warn("Rejected approval for mismatched recommendation", "expected", rec.RecommendationID, "got", approval.RecommendationID)
+				continue
+			}
 
 			// Strict Segregation of Duties & FIDO2 Step-Up Enforcement (R29, R39)
 			if approval.SupervisorID == rec.CounselID || approval.SupervisorID == in.AssignedCounselID {
