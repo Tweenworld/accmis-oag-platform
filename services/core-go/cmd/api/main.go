@@ -14,6 +14,7 @@ import (
 	"time"
 
 	httptransport "accmis-oag-platform/core-go/internal/transport/http"
+	"accmis-oag-platform/core-go/internal/vaultconn"
 	"accmis-oag-platform/core-go/internal/vaultpb"
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
@@ -146,7 +147,7 @@ func main() {
 		pCtx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 		defer cancel()
 		w.Header().Set("Content-Type", "application/json")
-		if err := pool.Ping(pCtx); err != nil {
+		if pool.Ping(pCtx) != nil || !vaultconn.Ready(pCtx, grpcConn) {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_, _ = w.Write([]byte(`{"status":"degraded"}`))
 			return

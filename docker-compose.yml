@@ -195,7 +195,14 @@ services:
         condition: service_started
       keycloak:
         condition: service_started
+    volumes:
+      - "${VAULT_CLIENT_TLS_DIR:-./infra/vault-client-tls}/client.crt:/run/vault-client/client.crt:ro"
+      - "${VAULT_CLIENT_TLS_DIR:-./infra/vault-client-tls}/client.key:/run/vault-client/client.key:ro"
+      - "${VAULT_CLIENT_TLS_DIR:-./infra/vault-client-tls}/server-ca.crt:/run/vault-client/server-ca.crt:ro"
     environment:
+      GRPC_CLIENT_CERT_FILE: "/run/vault-client/client.crt"
+      GRPC_CLIENT_KEY_FILE: "/run/vault-client/client.key"
+      GRPC_CA_CERT_FILE: "/run/vault-client/server-ca.crt"
       GOEXPERIMENT: "runtimesecret"
       HTTP_LISTEN_ADDR: "0.0.0.0:8081"
       DATABASE_URL: "postgres://accmis_app_user:${APP_DB_PASSWORD:-dev_app_rls_secret}@postgres:5432/accmis_sovereign?sslmode=disable"
@@ -220,7 +227,14 @@ services:
     depends_on:
       - core-go-api
       - mailpit
+    volumes:
+      - "${VAULT_CLIENT_TLS_DIR:-./infra/vault-client-tls}/client.crt:/run/vault-client/client.crt:ro"
+      - "${VAULT_CLIENT_TLS_DIR:-./infra/vault-client-tls}/client.key:/run/vault-client/client.key:ro"
+      - "${VAULT_CLIENT_TLS_DIR:-./infra/vault-client-tls}/server-ca.crt:/run/vault-client/server-ca.crt:ro"
     environment:
+      GRPC_CLIENT_CERT_FILE: "/run/vault-client/client.crt"
+      GRPC_CLIENT_KEY_FILE: "/run/vault-client/client.key"
+      GRPC_CA_CERT_FILE: "/run/vault-client/server-ca.crt"
       GOEXPERIMENT: "runtimesecret"
       DATABASE_URL: "postgres://accmis_app_user:${APP_DB_PASSWORD:-dev_app_rls_secret}@postgres:5432/accmis_sovereign?sslmode=disable"
       VALKEY_ADDR: "valkey:6379"

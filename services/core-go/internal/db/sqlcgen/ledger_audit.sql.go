@@ -103,8 +103,13 @@ INSERT INTO notification_service_logs (
     delivery_status,
     dispatched_at
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, NOW()
+    $1, $2, $3, $4, $5, $6, CASE WHEN $6::varchar = 'DISPATCHED' THEN NOW() END
 )
+ON CONFLICT (complaint_id, channel, provider_message_id) DO UPDATE
+SET delivery_status = CASE WHEN notification_service_logs.delivery_status IN ('FAILED', 'QUEUED')
+        THEN EXCLUDED.delivery_status ELSE notification_service_logs.delivery_status END,
+    dispatched_at = CASE WHEN notification_service_logs.delivery_status IN ('FAILED', 'QUEUED')
+        THEN EXCLUDED.dispatched_at ELSE notification_service_logs.dispatched_at END
 RETURNING notification_id, complaint_id, recipient_type, channel, recipient_address_masked, provider_message_id, delivery_status, dispatched_at, delivered_at, read_receipt_at, created_at
 `
 

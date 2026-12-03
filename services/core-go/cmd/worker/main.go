@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"accmis-oag-platform/core-go/internal/acl"
+	"accmis-oag-platform/core-go/internal/vaultconn"
 	"accmis-oag-platform/core-go/internal/vaultpb"
 	"accmis-oag-platform/core-go/internal/workflows"
 	"github.com/jackc/pgx/v5"
@@ -115,11 +116,11 @@ func main() {
 		os.Exit(1)
 	}
 	if _, err := js.CreateOrUpdateStream(ctx, jetstream.StreamConfig{
-		Name:      "ACCMIS_ACL_DLQ",
-		Subjects:  []string{"accmis.acl.dlq.>"},
-		Retention: jetstream.WorkQueuePolicy,
-		Storage:   jetstream.FileStorage,
-		MaxAge:    7 * 24 * time.Hour,
+		Name:       "ACCMIS_ACL_DLQ",
+		Subjects:   []string{"accmis.acl.dlq.>"},
+		Retention:  jetstream.WorkQueuePolicy,
+		Storage:    jetstream.FileStorage,
+		MaxAge:     7 * 24 * time.Hour,
 		Duplicates: 2 * time.Minute, // Covers circuit breaker retry window (max 30s timeout + 60s interval)
 	}); err != nil {
 		logger.Error("provision ACCMIS_ACL_DLQ stream", "err", err)
@@ -188,7 +189,7 @@ func main() {
 		pCtx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 		defer cancel()
 		w.Header().Set("Content-Type", "application/json")
-		if pool.Ping(pCtx) != nil || !nc.IsConnected() {
+		if pool.Ping(pCtx) != nil || !nc.IsConnected() || !vaultconn.Ready(pCtx, grpcConn) {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_, _ = w.Write([]byte(`{"status":"degraded"}`))
 			return

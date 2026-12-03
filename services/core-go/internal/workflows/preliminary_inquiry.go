@@ -38,12 +38,12 @@ type MakerRecommendationSignal struct {
 }
 
 type SupervisorApprovalSignal struct {
-	SupervisorID      string `json:"supervisor_id"`
-	SupervisorRole    string `json:"supervisor_role"`
-	ACR               string `json:"acr"`
-	Approved          bool   `json:"approved"`
-	ReviewNotes       string `json:"review_notes"`
-	RecommendationID  string `json:"recommendation_id"`
+	SupervisorID     string `json:"supervisor_id"`
+	SupervisorRole   string `json:"supervisor_role"`
+	ACR              string `json:"acr"`
+	Approved         bool   `json:"approved"`
+	ReviewNotes      string `json:"review_notes"`
+	RecommendationID string `json:"recommendation_id"`
 }
 
 type InquiryWorkflowSnapshot struct {
@@ -73,8 +73,7 @@ func PreliminaryInquiryWorkflow(ctx workflow.Context, in PreliminaryInquiryInput
 	}
 
 	state := InquiryWorkflowSnapshot{
-		Phase:       "DISPATCHING_S53_NOTICE",
-		DeadlineUTC: workflow.Now(ctx).Add(time.Duration(windowDays) * 24 * time.Hour),
+		Phase: "DISPATCHING_S53_NOTICE",
 	}
 
 	if err := workflow.SetQueryHandler(ctx, QueryInquiryStatus, func() (InquiryWorkflowSnapshot, error) {
@@ -101,9 +100,10 @@ func PreliminaryInquiryWorkflow(ctx workflow.Context, in PreliminaryInquiryInput
 	}
 
 	// M5: Set deadline from successful service time, not workflow initialization
-	if !serviceTime.IsZero() {
-		state.DeadlineUTC = serviceTime.Add(time.Duration(windowDays) * 24 * time.Hour)
+	if serviceTime.IsZero() {
+		return "", fmt.Errorf("notice has no confirmed service time")
 	}
+	state.DeadlineUTC = serviceTime.Add(time.Duration(windowDays) * 24 * time.Hour)
 
 	state.Phase = "AWAITING_ADVOCATE_S53_REPLY"
 	timerCtx, cancelTimer := workflow.WithCancel(ctx)

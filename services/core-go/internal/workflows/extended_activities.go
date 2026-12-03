@@ -105,9 +105,9 @@ func (a *StatutoryActivities) DispatchMultiChannelS53Notice(ctx context.Context,
 		go func(channel string) {
 			defer wg.Done()
 			idempKey := fmt.Sprintf("%s-%s", info.WorkflowExecution.ID, channel)
-			
+
 			// N4: Route through DispatchToExternalAgency for JSON validation
-			var dispatchErr error
+			dispatchErr := errors.New("agency gateway unavailable")
 			if a.Gateway != nil {
 				dispatchErr = acl.DispatchToExternalAgency(ctx, a.Gateway, acl.AgencyDispatchEnvelope{
 					TargetAgency:   channel,
@@ -115,32 +115,20 @@ func (a *StatutoryActivities) DispatchMultiChannelS53Notice(ctx context.Context,
 					IdempotencyKey: idempKey,
 					CanonicalJSON:  payload,
 				}, func(ctx context.Context, payload []byte) error {
-					// M3: Actual transport implementation would go here
-					// For now, simulate success - real implementation would call HTTP/gRPC endpoints
-					return nil
+					return errors.New("agency transport unavailable")
 				})
 			}
-
-			successMu.Lock()
-			if dispatchErr == nil {
-				// Track first successful dispatch time for M5
-				now := time.Now().UTC()
-				if firstSuccessTime.IsZero() || now.Before(firstSuccessTime) {
-					firstSuccessTime = now
-				}
-			}
-			successMu.Unlock()
 
 			// Log the dispatch attempt
 			status := "DISPATCHED"
 			if dispatchErr != nil {
 				if errors.Is(dispatchErr, acl.ErrQueuedToDLQ) {
-					status = "QUEUED_DLQ"
+					status = "QUEUED"
 				} else {
 					status = "FAILED"
 				}
 			}
-			_, logErr := sqlcgen.New(a.Pool).InsertNotificationServiceLog(ctx, sqlcgen.InsertNotificationServiceLogParams{
+			logged, logErr := sqlcgen.New(a.Pool).InsertNotificationServiceLog(ctx, sqlcgen.InsertNotificationServiceLogParams{
 				ComplaintID:            cid,
 				RecipientType:          "RESPONDENT_ADVOCATE",
 				Channel:                channel,
@@ -150,6 +138,14 @@ func (a *StatutoryActivities) DispatchMultiChannelS53Notice(ctx context.Context,
 			})
 			if logErr != nil {
 				errs <- logErr
+				return
+			}
+			if dispatchErr == nil && logged.DispatchedAt != nil {
+				successMu.Lock()
+				if firstSuccessTime.IsZero() || logged.DispatchedAt.Before(firstSuccessTime) {
+					firstSuccessTime = *logged.DispatchedAt
+				}
+				successMu.Unlock()
 			}
 		}(ch)
 	}
@@ -162,7 +158,9 @@ func (a *StatutoryActivities) DispatchMultiChannelS53Notice(ctx context.Context,
 		}
 	}
 
-	// M5: Return the first successful service time (or zero if all failed/queued)
+	if firstSuccessTime.IsZero() {
+		return time.Time{}, errors.New("no channel delivered the notice")
+	}
 	return firstSuccessTime, nil
 }
 
@@ -231,51 +229,63 @@ func (a *StatutoryActivities) IssueAndSignCoGSActivity(ctx context.Context, cogs
 	}
 	activity.RecordHeartbeat(ctx, "signing_pqc_cogs")
 
-	// Q3: Load CoGS request and verify status permits issuance
-	req, err := sqlcgen.New(a.Pool).GetCoGSRequestByID(ctx, cogUUID)
-	if err != nil {
-		return fmt.Errorf("fetch cogs request: %w", err)
-	}
-	if req.Status != "APPROVED" {
-		return fmt.Errorf("CoGS request not in issuable status: %s", req.Status)
-	}
-	if !req.CertificateSerial.Valid || req.CertificateSerial.String == "" {
-		return fmt.Errorf("certificate serial not set")
-	}
-	if req.IssuedAt == nil || req.ExpiresAt == nil {
-		return fmt.Errorf("issued_at or expires_at not set")
-	}
-
-	// M4: Re-check clearance before signing (excluding pending tribunal prosecution)
-	facts, err := sqlcgen.New(a.Pool).GetAdvocateCoGSClearanceFacts(ctx, advUUID)
-	if err != nil {
-		return fmt.Errorf("fetch advocate cogs facts: %w", err)
-	}
-	if facts.HasEnforcedSanction {
-		return fmt.Errorf("issuance blocked: active DT sanction")
-	}
-	if facts.LskPractisingStatus != "ACTIVE" {
-		return fmt.Errorf("issuance blocked: LSK practising status inactive")
-	}
-	if facts.HasUnansweredS53Contempt {
-		return fmt.Errorf("issuance blocked: unanswered s.53 contempt")
-	}
-
-	// H1: Use stored serial and dates from database
-	resp, err := a.Vault.SignCoGSCertificate(ctx, &vaultpb.SignCoGSCertificateRequest{
-		CogsId:             cogsID,
-		CertificateSerial:  req.CertificateSerial.String,
-		AdvocateFullName:   facts.FullName,
-		P105RollNumber:     facts.P105RollNumber,
-		IssuedAtUtc:        req.IssuedAt.Format(time.RFC3339),
-		ExpiresAtUtc:       req.ExpiresAt.Format(time.RFC3339),
-		ApprovedByCounselName: "Automated Art. 47 Clearance",
-	})
-	if err != nil {
-		return fmt.Errorf("vault sign cogs: %w", err)
-	}
-
 	return a.withAuditTx(ctx, func(q *sqlcgen.Queries) error {
+		if err := q.LockCoGSClearanceInputs(ctx); err != nil {
+			return err
+		}
+		req, err := q.ClaimUnsignedCoGS(ctx, sqlcgen.ClaimUnsignedCoGSParams{CogsID: cogUUID, AdvocateID: advUUID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			stored, err := q.GetCoGSRequestByID(ctx, cogUUID)
+			if err != nil {
+				return err
+			}
+			if stored.AdvocateID == advUUID && stored.Status == "APPROVED" && stored.SignedPdfWormKey.String != "" && stored.QrCborSignatureHex.String != "" {
+				return nil
+			}
+			return errors.New("CoGS request is not issuable")
+		}
+		if err != nil {
+			return err
+		}
+		if !req.CertificateSerial.Valid || req.CertificateSerial.String == "" {
+			return fmt.Errorf("certificate serial not set")
+		}
+		if req.IssuedAt == nil || req.ExpiresAt == nil {
+			return fmt.Errorf("issued_at or expires_at not set")
+		}
+
+		// M4: Re-check clearance before signing (excluding pending tribunal prosecution)
+		facts, err := q.GetAdvocateCoGSClearanceFacts(ctx, advUUID)
+		if err != nil {
+			return fmt.Errorf("fetch advocate cogs facts: %w", err)
+		}
+		if facts.HasEnforcedSanction {
+			return fmt.Errorf("issuance blocked: active DT sanction")
+		}
+		if facts.LskPractisingStatus != "ACTIVE" {
+			return fmt.Errorf("issuance blocked: LSK practising status inactive")
+		}
+		if facts.HasUnansweredS53Contempt {
+			return fmt.Errorf("issuance blocked: unanswered s.53 contempt")
+		}
+
+		// H1: Use stored serial and dates from database
+		resp, err := a.Vault.SignCoGSCertificate(ctx, &vaultpb.SignCoGSCertificateRequest{
+			CogsId:                cogsID,
+			CertificateSerial:     req.CertificateSerial.String,
+			AdvocateFullName:      facts.FullName,
+			P105RollNumber:        facts.P105RollNumber,
+			IssuedAtUtc:           req.IssuedAt.Format(time.RFC3339),
+			ExpiresAtUtc:          req.ExpiresAt.Format(time.RFC3339),
+			ApprovedByCounselName: "Automated Art. 47 Clearance",
+		})
+		if err != nil {
+			return fmt.Errorf("vault sign cogs: %w", err)
+		}
+
+		if resp.GetSignedPdfWormKey() == "" || resp.GetQrCborSignatureHex() == "" {
+			return errors.New("vault returned incomplete certificate")
+		}
 		if _, err := q.ApproveCoGSRequest(ctx, sqlcgen.ApproveCoGSRequestParams{
 			CogsID:             cogUUID,
 			SignedPdfWormKey:   pgtype.Text{String: resp.SignedPdfWormKey, Valid: true},

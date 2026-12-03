@@ -46,8 +46,7 @@ func RegisterVaultRoutes(
 		DefaultStatus: http.StatusCreated,
 		Summary:       "CDR sanitize and seal evidence in SeaweedFS WORM",
 	}, func(ctx context.Context, in *struct {
-		ActorSub string `header:"X-Actor-Sub" required:"true"`
-		Body     struct {
+		Body struct {
 			ComplaintOrHelpformRef     string `json:"complaint_or_helpform_ref" required:"true"`
 			OriginalFilename           string `json:"original_filename" required:"true"`
 			MimeType                   string `json:"mime_type" required:"true"`
@@ -279,14 +278,14 @@ func RegisterVaultRoutes(
 		}
 		dispatched, failed := 0, 0
 		for _, item := range in.Body.Items {
-sig := workflows.SupervisorApprovalSignal{
-			SupervisorID:      actor.Subject,
-			SupervisorRole:    actor.Role,
-			ACR:               actor.ACR,
-			Approved:          item.Approved,
-			ReviewNotes:       item.ReviewNotes,
-			RecommendationID:  item.RecommendationID,
-		}
+			sig := workflows.SupervisorApprovalSignal{
+				SupervisorID:     actor.Subject,
+				SupervisorRole:   actor.Role,
+				ACR:              actor.ACR,
+				Approved:         item.Approved,
+				ReviewNotes:      item.ReviewNotes,
+				RecommendationID: item.RecommendationID,
+			}
 			err := temporalClient.SignalWorkflow(ctx, "inquiry-"+item.ComplaintID, "", workflows.SignalSupervisorApproval, sig)
 			accepted := err == nil
 			if accepted {
@@ -308,7 +307,7 @@ sig := workflows.SupervisorApprovalSignal{
 
 		out := &struct {
 			Body struct {
-				Items      []struct {
+				Items []struct {
 					ComplaintID string `json:"complaint_id"`
 					Accepted    bool   `json:"accepted"`
 					Error       string `json:"error,omitempty"`
@@ -333,9 +332,8 @@ sig := workflows.SupervisorApprovalSignal{
 		DefaultStatus: http.StatusCreated,
 		Summary:       "Generate dual-custody Bates-stamped PDF/A-1b subpoena bundle",
 	}, func(ctx context.Context, in *struct {
-		ApproverSub string `header:"X-Approver-Sub" required:"true"`
-		ApproverACR string `header:"X-Approver-ACR"`
-		Body        struct {
+		ApprovalToken string `header:"X-Subpoena-Approval" required:"true"`
+		Body          struct {
 			SubpoenaReference   string   `json:"subpoena_reference" required:"true"`
 			RequestingAuthority string   `json:"requesting_authority" required:"true"`
 			BatesPrefix         string   `json:"bates_prefix" required:"true"`
@@ -351,7 +349,29 @@ sig := workflows.SupervisorApprovalSignal{
 		}
 	}, error) {
 		actor := actorFromContext(ctx)
-		if err := domain.ValidateSubpoenaDualCustody(actor.Subject, in.ApproverSub, in.ApproverACR, in.Body.SubpoenaReference); err != nil {
+		proof, err := auth.verifier.Verify(ctx, in.ApprovalToken)
+		var approval struct {
+			Type  string `json:"typ"`
+			ACR   string `json:"acr"`
+			Grant struct {
+				Reference  string   `json:"subpoena_reference"`
+				Complaints []string `json:"complaint_refs"`
+				Requester  string   `json:"requester_sub"`
+			} `json:"subpoena_export_approval"`
+		}
+		if err != nil || proof.Claims(&approval) != nil || approval.Type != "Bearer" ||
+			approval.Grant.Requester != actor.Subject || approval.Grant.Reference != in.Body.SubpoenaReference ||
+			len(approval.Grant.Complaints) == 0 {
+			return nil, huma.Error403Forbidden("invalid subpoena approval")
+		}
+		approved := slices.Clone(approval.Grant.Complaints)
+		requested := slices.Clone(in.Body.ComplaintRefs)
+		slices.Sort(approved)
+		slices.Sort(requested)
+		if !slices.Equal(approved, requested) {
+			return nil, huma.Error403Forbidden("approval does not cover requested complaints")
+		}
+		if err := domain.ValidateSubpoenaDualCustody(actor.Subject, proof.Subject, approval.ACR, in.Body.SubpoenaReference); err != nil {
 			return nil, huma.Error403Forbidden(err.Error())
 		}
 		if vault == nil {
@@ -365,7 +385,7 @@ sig := workflows.SupervisorApprovalSignal{
 			SubpoenaReference:     in.Body.SubpoenaReference,
 			RequestingAuthority:   in.Body.RequestingAuthority,
 			RequesterSub:          actor.Subject,
-			BreakGlassApproverSub: in.ApproverSub,
+			BreakGlassApproverSub: proof.Subject,
 			BatesPrefix:           in.Body.BatesPrefix,
 			ComplaintRefs:         in.Body.ComplaintRefs,
 		})

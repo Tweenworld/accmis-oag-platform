@@ -284,7 +284,7 @@ BEGIN
             expires_at
         ) VALUES (
             CASE WHEN i <= 97 THEN '22222222-2222-7222-8222-000000000005'::uuid ELSE '22222222-2222-7222-8222-000000000001'::uuid END,
-            CASE WHEN i <= 97 THEN 'COGS-2026-' || LPAD(i::text, 5, '0') ELSE NULL END,
+            CASE WHEN i <= 97 THEN 'COGS-2026-' || LPAD(nextval('cogs_certificate_serial_seq')::text, 5, '0') ELSE NULL END,
             'ECIT-PAY-2026-' || LPAD(i::text, 6, '0'),
             NOW() - INTERVAL '2 days',
             CASE WHEN i <= 97 THEN 'APPROVED' ELSE 'DENIED' END,

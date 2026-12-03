@@ -34,9 +34,10 @@ INSERT INTO cogs_requests (
     issued_at,
     expires_at
 ) VALUES (
-    $1,
-    'COGS-' || EXTRACT(YEAR FROM NOW())::TEXT || '-' || LPAD(NEXTVAL('cogs_certificate_serial_seq')::TEXT, 5, '0'),
-    $2, $3, $4, $5, $6
+    sqlc.arg(advocate_id),
+    CASE WHEN sqlc.arg(status)::varchar = 'APPROVED' THEN
+        'COGS-' || EXTRACT(YEAR FROM NOW())::TEXT || '-' || LPAD(NEXTVAL('cogs_certificate_serial_seq')::TEXT, 5, '0') END,
+    sqlc.arg(ecitizen_payment_ref), sqlc.arg(status), sqlc.narg(denial_reason_code), sqlc.narg(issued_at), sqlc.narg(expires_at)
 )
 RETURNING *;
 
@@ -49,4 +50,14 @@ SET status = 'APPROVED',
     signed_pdf_worm_key = $2,
     qr_cbor_signature_hex = $3
 WHERE cogs_id = $1
+RETURNING *;
+
+-- name: LockCoGSClearanceInputs :exec
+-- Include tables with no matching rows yet (a concurrent insertion changes clearance).
+LOCK TABLE advocates, advocate_sanctions, complaints, complaint_allegations IN SHARE MODE;
+
+-- name: ClaimUnsignedCoGS :one
+UPDATE cogs_requests SET status = 'APPROVED'
+WHERE cogs_id = $1 AND advocate_id = $2 AND status = 'APPROVED'
+  AND signed_pdf_worm_key IS NULL AND qr_cbor_signature_hex IS NULL
 RETURNING *;

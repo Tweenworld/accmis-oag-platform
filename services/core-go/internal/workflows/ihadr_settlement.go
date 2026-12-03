@@ -9,9 +9,9 @@ import (
 )
 
 type SafeHarborPlanInput struct {
-	ComplaintID        string      `json:"complaint_id"`
-	InstallmentDates   []time.Time `json:"installment_dates"`
-	GracePeriodHours   int         `json:"grace_period_hours"` // Default 72h
+	ComplaintID      string      `json:"complaint_id"`
+	InstallmentDates []time.Time `json:"installment_dates"`
+	GracePeriodHours int         `json:"grace_period_hours"` // Default 72h
 }
 
 // InstallmentVerifiedSignal identifies which installment was verified by its due date.
@@ -36,7 +36,16 @@ func SafeHarborSettlementWorkflow(ctx workflow.Context, in SafeHarborPlanInput) 
 
 	paidChan := workflow.GetSignalChannel(ctx, SignalInstallmentVerified)
 
+	verified := make(map[time.Time]bool)
+	record := func(sig InstallmentVerifiedSignal) {
+		if !sig.InstallmentDueDate.IsZero() {
+			verified[sig.InstallmentDueDate.UTC()] = true
+		}
+	}
 	for _, dueDate := range in.InstallmentDates {
+		if verified[dueDate.UTC()] {
+			continue
+		}
 		deadline := dueDate.Add(grace)
 		waitDur := deadline.Sub(workflow.Now(ctx))
 		if waitDur < 0 {
@@ -46,28 +55,25 @@ func SafeHarborSettlementWorkflow(ctx workflow.Context, in SafeHarborPlanInput) 
 		timerCtx, cancel := workflow.WithCancel(ctx)
 		timer := workflow.NewTimer(timerCtx, waitDur)
 
-		paid := false
+		expired := false
 		sel := workflow.NewSelector(ctx)
 		sel.AddReceive(paidChan, func(c workflow.ReceiveChannel, _ bool) {
 			var sig InstallmentVerifiedSignal
 			c.Receive(ctx, &sig)
-			// Only mark paid if the signal matches the current installment's due date
-			if !sig.InstallmentDueDate.IsZero() && sig.InstallmentDueDate.Equal(dueDate) {
-				paid = true
-				cancel()
-			}
-			// Mismatched signals are ignored (discarded)
+			record(sig)
 		})
 		sel.AddFuture(timer, func(_ workflow.Future) {
 			var sig InstallmentVerifiedSignal
-			if paidChan.ReceiveAsync(&sig) {
-				if !sig.InstallmentDueDate.IsZero() && sig.InstallmentDueDate.Equal(dueDate) {
-					paid = true
-				}
+			for paidChan.ReceiveAsync(&sig) {
+				record(sig)
 			}
+			expired = true
 		})
-		sel.Select(ctx)
-
+		for !verified[dueDate.UTC()] && !expired {
+			sel.Select(ctx)
+		}
+		cancel()
+		paid := verified[dueDate.UTC()]
 		var activities *StatutoryActivities
 		if !paid {
 			if err := workflow.ExecuteActivity(actCtx, activities.EscalateDefaultedSettlementActivity, in.ComplaintID).Get(ctx, nil); err != nil {

@@ -171,3 +171,60 @@ func TestActorRoutesRequireAuthentication(t *testing.T) {
 		}
 	}
 }
+
+func TestSubpoenaApprovalBinding(t *testing.T) {
+	auth, token := testActorAuth(t)
+	router := chi.NewMux()
+	router.Use(StripActorHeaders)
+	api := humachi.New(router, huma.DefaultConfig("test", "1"))
+	RegisterVaultRoutes(api, nil, nil, nil, auth)
+	for _, tc := range []struct {
+		name, subject, acr, reference string
+		refs                          []string
+		wrongKey                      bool
+		want                          int
+	}{
+		{"matching set", "checker", "mfa", "ref", []string{"b", "a"}, false, 503},
+		{"extra complaint", "checker", "mfa", "ref", []string{"a"}, false, 403},
+		{"different subpoena", "checker", "mfa", "other", []string{"a", "b"}, false, 403},
+		{"same officer", "staff-sub", "mfa", "ref", []string{"a", "b"}, false, 403},
+		{"no MFA", "checker", "1", "ref", []string{"a", "b"}, false, 403},
+		{"invalid signature", "checker", "mfa", "ref", []string{"a", "b"}, true, 403},
+	} {
+		req := httptest.NewRequest("POST", "/api/v1/admin/ediscovery/export", strings.NewReader(`{"subpoena_reference":"ref","requesting_authority":"EACC","bates_prefix":"B","complaint_refs":["a","b"]}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+token(nil, false))
+		req.Header.Set("X-Subpoena-Approval", token(map[string]any{"sub": tc.subject, "acr": tc.acr, "subpoena_export_approval": map[string]any{"requester_sub": "staff-sub", "subpoena_reference": tc.reference, "complaint_refs": tc.refs}}, tc.wrongKey))
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		if w.Code != tc.want {
+			t.Errorf("%s: got %d, want %d: %s", tc.name, w.Code, tc.want, w.Body)
+		}
+	}
+}
+
+func TestIntakeRequiresVerifiedIdentityAfterCrisisCheck(t *testing.T) {
+	auth, token := testActorAuth(t)
+	router := chi.NewMux()
+	api := humachi.New(router, huma.DefaultConfig("test", "1"))
+	RegisterRoutes(api, nil, auth)
+	for _, tc := range []struct {
+		narrative           string
+		unexpectedHashClaim bool
+		want                int
+	}{
+		{"request advice", false, 401}, {"request advice", true, 403}, {"want to die", false, 201},
+	} {
+		body := `{"intake_channel":"ECITIZEN","office_region_id":"NAIROBI_HQ","narrative_language":"en","county_code":1,"complainant_id_hash":"` + strings.Repeat("a", 64) + `","narrative_text":"` + tc.narrative + `"}`
+		req := httptest.NewRequest("POST", "/api/v1/complaints/intake", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		if tc.unexpectedHashClaim {
+			req.Header.Set("Authorization", "Bearer "+token(map[string]any{"complainant_id_hash": "invalid"}, false))
+		}
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		if w.Code != tc.want {
+			t.Errorf("%s: got %d, want %d: %s", tc.narrative, w.Code, tc.want, w.Body)
+		}
+	}
+}

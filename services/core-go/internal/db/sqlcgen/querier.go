@@ -15,6 +15,7 @@ type Querier interface {
 	// Idempotently appends NO_ACC_RESPONSE when 14-day Section 53 deadline expires
 	AppendSection53ContemptCount(ctx context.Context, complaintID uuid.UUID) (ComplaintAllegation, error)
 	ApproveCoGSRequest(ctx context.Context, arg ApproveCoGSRequestParams) (CogsRequest, error)
+	ClaimUnsignedCoGS(ctx context.Context, arg ClaimUnsignedCoGSParams) (CogsRequest, error)
 	CountRecentHelpFormsByIdentity(ctx context.Context, complainantIDHash string) (int64, error)
 	// ACCMIS TYPE-SAFE SQLC QUERIES — CORE INTAKE, TRIAGE, WORKBENCH & SCORECARD
 	// Compiled by sqlc v1.31.1 against PostgreSQL 18.7 (001_init_schema.sql)
@@ -24,6 +25,7 @@ type Querier interface {
 	FindHybridDuplicateComplaints(ctx context.Context, arg FindHybridDuplicateComplaintsParams) ([]FindHybridDuplicateComplaintsRow, error)
 	// Single-round-trip indexed evaluation for Constitution Art. 47 & High Court s.62 stays (R09, R21)
 	GetAdvocateCoGSClearanceFacts(ctx context.Context, advocateID uuid.UUID) (GetAdvocateCoGSClearanceFactsRow, error)
+	GetCoGSRequestByID(ctx context.Context, cogsID uuid.UUID) (CogsRequest, error)
 	GetComplaintByAccRef(ctx context.Context, accRefNumber string) (Complaint, error)
 	GetComplaintByID(ctx context.Context, complaintID uuid.UUID) (Complaint, error)
 	GetHelpFormByID(ctx context.Context, helpFormID uuid.UUID) (HelpForm, error)
@@ -40,11 +42,17 @@ type Querier interface {
 	// Returns 0 rows if app.user_role is PROSECUTOR/COUNSEL/CLERK due to FORCE ROW LEVEL SECURITY
 	ListIHADRNotesByComplaint(ctx context.Context, complaintID uuid.UUID) ([]IhadrMediationNote, error)
 	ListSoppecCategoryBreakdown(ctx context.Context) ([]VSoppecCategoryBreakdown, error)
+	// Include tables with no matching rows yet (a concurrent insertion changes clearance).
+	LockCoGSClearanceInputs(ctx context.Context) error
 	MarkHelpFormConverted(ctx context.Context, helpFormID uuid.UUID) error
 	RegisterComplaintFromHelpForm(ctx context.Context, arg RegisterComplaintFromHelpFormParams) (Complaint, error)
 	// Bilingual trigram fuzzy search across name, law firm, town & building
 	// Pair with SET LOCAL pg_trgm.word_similarity_threshold = 0.30 in the calling transaction.
 	SearchAdvocatesFuzzy(ctx context.Context, dollar_1 string) ([]SearchAdvocatesFuzzyRow, error)
+	// Bilingual trigram fuzzy search with local threshold setting (0.30).
+	// SET LOCAL is transaction-scoped and automatically rolled back.
+	SearchAdvocatesFuzzyWithTrigram(ctx context.Context, dollar_1 string) ([]SearchAdvocatesFuzzyWithTrigramRow, error)
+	SetLocalSearchThreshold(ctx context.Context) error
 	// Mandatory digital non-conflict attestation before State Counsel can edit a file
 	SignCoIAttestation(ctx context.Context, arg SignCoIAttestationParams) (Complaint, error)
 	SubmitRespondentCountReply(ctx context.Context, arg SubmitRespondentCountReplyParams) (ComplaintAllegation, error)

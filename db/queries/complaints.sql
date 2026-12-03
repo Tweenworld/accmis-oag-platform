@@ -219,9 +219,12 @@ INSERT INTO ihadr_mediation_notes (
     without_prejudice_notes_enc,
     settlement_offer_kes,
     session_outcome
-) VALUES (
-    $1, $2, $3, $4, $5
-)
+) SELECT sqlc.arg(complaint_id)::uuid, officer_id, sqlc.arg(without_prejudice_notes_enc)::bytea,
+    sqlc.narg(settlement_offer_kes)::numeric, sqlc.arg(session_outcome)::varchar
+FROM staff_officers
+WHERE officer_id = sqlc.arg(mediator_officer_id)
+  AND keycloak_sub = current_setting('app.user_sub', true)
+  AND role_code = 'MEDIATOR' AND is_active
 RETURNING *;
 
 -- name: ListIHADRNotesByComplaint :many
@@ -239,3 +242,6 @@ SELECT * FROM v_soppec_category_breakdown;
 
 -- name: ListCountyRawDistribution :many
 SELECT * FROM v_county_raw_distribution;
+
+-- name: SetLocalSearchThreshold :exec
+SELECT set_config('pg_trgm.word_similarity_threshold', '0.30', true);

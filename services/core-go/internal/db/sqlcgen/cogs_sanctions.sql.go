@@ -17,9 +17,7 @@ const approveCoGSRequest = `-- name: ApproveCoGSRequest :one
 UPDATE cogs_requests
 SET status = 'APPROVED',
     signed_pdf_worm_key = $2,
-    qr_cbor_signature_hex = $3,
-    issued_at = NOW(),
-    expires_at = NOW() + INTERVAL '90 days'
+    qr_cbor_signature_hex = $3
 WHERE cogs_id = $1
 RETURNING cogs_id, advocate_id, certificate_serial, ecitizen_payment_ref, application_fee_kes, ifmis_reconciled_at, status, denial_reason_code, decided_by_counsel_id, signed_pdf_worm_key, qr_cbor_signature_hex, issued_at, expires_at, created_at
 `
@@ -32,6 +30,40 @@ type ApproveCoGSRequestParams struct {
 
 func (q *Queries) ApproveCoGSRequest(ctx context.Context, arg ApproveCoGSRequestParams) (CogsRequest, error) {
 	row := q.db.QueryRow(ctx, approveCoGSRequest, arg.CogsID, arg.SignedPdfWormKey, arg.QrCborSignatureHex)
+	var i CogsRequest
+	err := row.Scan(
+		&i.CogsID,
+		&i.AdvocateID,
+		&i.CertificateSerial,
+		&i.EcitizenPaymentRef,
+		&i.ApplicationFeeKes,
+		&i.IfmisReconciledAt,
+		&i.Status,
+		&i.DenialReasonCode,
+		&i.DecidedByCounselID,
+		&i.SignedPdfWormKey,
+		&i.QrCborSignatureHex,
+		&i.IssuedAt,
+		&i.ExpiresAt,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const claimUnsignedCoGS = `-- name: ClaimUnsignedCoGS :one
+UPDATE cogs_requests SET status = 'APPROVED'
+WHERE cogs_id = $1 AND advocate_id = $2 AND status = 'APPROVED'
+  AND signed_pdf_worm_key IS NULL AND qr_cbor_signature_hex IS NULL
+RETURNING cogs_id, advocate_id, certificate_serial, ecitizen_payment_ref, application_fee_kes, ifmis_reconciled_at, status, denial_reason_code, decided_by_counsel_id, signed_pdf_worm_key, qr_cbor_signature_hex, issued_at, expires_at, created_at
+`
+
+type ClaimUnsignedCoGSParams struct {
+	CogsID     uuid.UUID `json:"cogs_id"`
+	AdvocateID uuid.UUID `json:"advocate_id"`
+}
+
+func (q *Queries) ClaimUnsignedCoGS(ctx context.Context, arg ClaimUnsignedCoGSParams) (CogsRequest, error) {
+	row := q.db.QueryRow(ctx, claimUnsignedCoGS, arg.CogsID, arg.AdvocateID)
 	var i CogsRequest
 	err := row.Scan(
 		&i.CogsID,
@@ -104,6 +136,32 @@ func (q *Queries) GetAdvocateCoGSClearanceFacts(ctx context.Context, advocateID 
 	return i, err
 }
 
+const getCoGSRequestByID = `-- name: GetCoGSRequestByID :one
+SELECT cogs_id, advocate_id, certificate_serial, ecitizen_payment_ref, application_fee_kes, ifmis_reconciled_at, status, denial_reason_code, decided_by_counsel_id, signed_pdf_worm_key, qr_cbor_signature_hex, issued_at, expires_at, created_at FROM cogs_requests WHERE cogs_id = $1
+`
+
+func (q *Queries) GetCoGSRequestByID(ctx context.Context, cogsID uuid.UUID) (CogsRequest, error) {
+	row := q.db.QueryRow(ctx, getCoGSRequestByID, cogsID)
+	var i CogsRequest
+	err := row.Scan(
+		&i.CogsID,
+		&i.AdvocateID,
+		&i.CertificateSerial,
+		&i.EcitizenPaymentRef,
+		&i.ApplicationFeeKes,
+		&i.IfmisReconciledAt,
+		&i.Status,
+		&i.DenialReasonCode,
+		&i.DecidedByCounselID,
+		&i.SignedPdfWormKey,
+		&i.QrCborSignatureHex,
+		&i.IssuedAt,
+		&i.ExpiresAt,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const insertCoGSRequest = `-- name: InsertCoGSRequest :one
 INSERT INTO cogs_requests (
     advocate_id,
@@ -114,16 +172,18 @@ INSERT INTO cogs_requests (
     issued_at,
     expires_at
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, $7
+    $1,
+    CASE WHEN $2::varchar = 'APPROVED' THEN
+        'COGS-' || EXTRACT(YEAR FROM NOW())::TEXT || '-' || LPAD(NEXTVAL('cogs_certificate_serial_seq')::TEXT, 5, '0') END,
+    $3, $2, $4, $5, $6
 )
 RETURNING cogs_id, advocate_id, certificate_serial, ecitizen_payment_ref, application_fee_kes, ifmis_reconciled_at, status, denial_reason_code, decided_by_counsel_id, signed_pdf_worm_key, qr_cbor_signature_hex, issued_at, expires_at, created_at
 `
 
 type InsertCoGSRequestParams struct {
 	AdvocateID         uuid.UUID   `json:"advocate_id"`
-	CertificateSerial  pgtype.Text `json:"certificate_serial"`
-	EcitizenPaymentRef string      `json:"ecitizen_payment_ref"`
 	Status             string      `json:"status"`
+	EcitizenPaymentRef string      `json:"ecitizen_payment_ref"`
 	DenialReasonCode   pgtype.Text `json:"denial_reason_code"`
 	IssuedAt           *time.Time  `json:"issued_at"`
 	ExpiresAt          *time.Time  `json:"expires_at"`
@@ -132,9 +192,8 @@ type InsertCoGSRequestParams struct {
 func (q *Queries) InsertCoGSRequest(ctx context.Context, arg InsertCoGSRequestParams) (CogsRequest, error) {
 	row := q.db.QueryRow(ctx, insertCoGSRequest,
 		arg.AdvocateID,
-		arg.CertificateSerial,
-		arg.EcitizenPaymentRef,
 		arg.Status,
+		arg.EcitizenPaymentRef,
 		arg.DenialReasonCode,
 		arg.IssuedAt,
 		arg.ExpiresAt,
@@ -159,32 +218,12 @@ func (q *Queries) InsertCoGSRequest(ctx context.Context, arg InsertCoGSRequestPa
 	return i, err
 }
 
-const getCoGSRequestByID = `-- name: GetCoGSRequestByID :one
-SELECT cogs_id, advocate_id, certificate_serial, ecitizen_payment_ref, application_fee_kes, ifmis_reconciled_at, status, denial_reason_code, decided_by_counsel_id, signed_pdf_worm_key, qr_cbor_signature_hex, issued_at, expires_at, created_at FROM cogs_requests WHERE cogs_id = $1
+const lockCoGSClearanceInputs = `-- name: LockCoGSClearanceInputs :exec
+LOCK TABLE advocates, advocate_sanctions, complaints, complaint_allegations IN SHARE MODE
 `
 
-type GetCoGSRequestByIDParams struct {
-	CogsID uuid.UUID `json:"cogs_id"`
-}
-
-func (q *Queries) GetCoGSRequestByID(ctx context.Context, cogsID uuid.UUID) (CogsRequest, error) {
-	row := q.db.QueryRow(ctx, getCoGSRequestByID, cogsID)
-	var i CogsRequest
-	err := row.Scan(
-		&i.CogsID,
-		&i.AdvocateID,
-		&i.CertificateSerial,
-		&i.EcitizenPaymentRef,
-		&i.ApplicationFeeKes,
-		&i.IfmisReconciledAt,
-		&i.Status,
-		&i.DenialReasonCode,
-		&i.DecidedByCounselID,
-		&i.SignedPdfWormKey,
-		&i.QrCborSignatureHex,
-		&i.IssuedAt,
-		&i.ExpiresAt,
-		&i.CreatedAt,
-	)
-	return i, err
+// Include tables with no matching rows yet (a concurrent insertion changes clearance).
+func (q *Queries) LockCoGSClearanceInputs(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, lockCoGSClearanceInputs)
+	return err
 }

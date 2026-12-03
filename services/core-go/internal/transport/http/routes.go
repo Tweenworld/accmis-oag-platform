@@ -124,14 +124,17 @@ func RegisterRoutes(api huma.API, pool *pgxpool.Pool, auth ActorAuth) {
 	}, func(ctx context.Context, in *struct {
 		Q string `query:"q" minLength:"2" required:"true"`
 	}) (*struct {
-		Body []sqlcgen.SearchAdvocatesFuzzyRow
+		Body []sqlcgen.SearchAdvocatesFuzzyWithTrigramRow
 	}, error) {
 		normalized := stripLeadingHonorific(in.Q)
 		if utf8.RuneCountInString(normalized) < 2 {
 			return nil, huma.Error400BadRequest("search query too short after honorific normalization")
 		}
-		var rows []sqlcgen.SearchAdvocatesFuzzyRow
+		var rows []sqlcgen.SearchAdvocatesFuzzyWithTrigramRow
 		err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+			if err := sqlcgen.New(tx).SetLocalSearchThreshold(ctx); err != nil {
+				return err
+			}
 			var qErr error
 			rows, qErr = sqlcgen.New(tx).SearchAdvocatesFuzzyWithTrigram(ctx, normalized)
 			return qErr
@@ -140,7 +143,7 @@ func RegisterRoutes(api huma.API, pool *pgxpool.Pool, auth ActorAuth) {
 			return nil, dbError("fuzzy advocate search failed", err)
 		}
 		return &struct {
-			Body []sqlcgen.SearchAdvocatesFuzzyRow
+			Body []sqlcgen.SearchAdvocatesFuzzyWithTrigramRow
 		}{Body: rows}, nil
 	})
 
@@ -152,7 +155,8 @@ func RegisterRoutes(api huma.API, pool *pgxpool.Pool, auth ActorAuth) {
 		DefaultStatus: http.StatusCreated,
 		Summary:       "Stage Help Form with Crisis Guard (1199/999) and 24h rate limit",
 	}, func(ctx context.Context, in *struct {
-		Body struct {
+		Authorization string `header:"Authorization"`
+		Body          struct {
 			IntakeChannel     string `json:"intake_channel" required:"true"`
 			OfficeRegionID    string `json:"office_region_id"`
 			CountyCode        int32  `json:"county_code" minimum:"1" maximum:"47" required:"true"`
@@ -203,12 +207,28 @@ func RegisterRoutes(api huma.API, pool *pgxpool.Pool, auth ActorAuth) {
 			lang = "en"
 		}
 
-		// H5: Use canonical complainant_id_hash (from authenticated identity in production)
-		complainantHash := strings.TrimSpace(strings.ToLower(in.Body.ComplainantIDHash))
+		// Only the identity provider can assert the canonical intake identity.
+		token, ok := bearerToken(in.Authorization)
+		if !ok {
+			return nil, huma.Error401Unauthorized("verified intake identity required")
+		}
+		verified, err := auth.verifier.Verify(ctx, token)
+		var identity struct {
+			Type string `json:"typ"`
+			Hash string `json:"complainant_id_hash"`
+		}
+		if err != nil || verified.Subject == "" || verified.Claims(&identity) != nil || identity.Type != "Bearer" {
+			return nil, huma.Error401Unauthorized("invalid intake assertion")
+		}
+		rawHash, err := hex.DecodeString(identity.Hash)
+		if err != nil || len(rawHash) != 32 {
+			return nil, huma.Error403Forbidden("missing verified complainant identity")
+		}
+		complainantHash := hex.EncodeToString(rawHash)
 
 		// H6: Serialize quota check and insert in single transaction with advisory lock
 		var hf *sqlcgen.HelpForm
-		err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
 			qtx := sqlcgen.New(tx)
 
 			// Acquire advisory lock for this complainant hash to serialize concurrent requests
@@ -225,9 +245,9 @@ func RegisterRoutes(api huma.API, pool *pgxpool.Pool, auth ActorAuth) {
 			if err != nil {
 				return err
 			}
-		if recent >= domain.MaxDailyIntakePerCitizen {
-			return huma.Error429TooManyRequests("daily intake limit exceeded", fmt.Errorf("ERR_DAILY_INTAKE_LIMIT_EXCEEDED"))
-		}
+			if recent >= domain.MaxDailyIntakePerCitizen {
+				return huma.Error429TooManyRequests("daily intake limit exceeded", fmt.Errorf("ERR_DAILY_INTAKE_LIMIT_EXCEEDED"))
+			}
 
 			// Insert help form
 			hfStruct, err := qtx.CreateHelpForm(ctx, sqlcgen.CreateHelpFormParams{
@@ -288,7 +308,15 @@ func RegisterRoutes(api huma.API, pool *pgxpool.Pool, auth ActorAuth) {
 		if err != nil {
 			return nil, huma.Error400BadRequest("invalid advocate_id UUID")
 		}
-		q := sqlcgen.New(pool)
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			return nil, dbError("begin clearance", err)
+		}
+		defer tx.Rollback(ctx)
+		q := sqlcgen.New(tx)
+		if err := q.LockCoGSClearanceInputs(ctx); err != nil {
+			return nil, dbError("lock clearance inputs", err)
+		}
 		facts, err := q.GetAdvocateCoGSClearanceFacts(ctx, advUUID)
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -298,13 +326,11 @@ func RegisterRoutes(api huma.API, pool *pgxpool.Pool, auth ActorAuth) {
 		}
 
 		decision := domain.AdjudicateCoGS(facts)
-		var serial pgtype.Text
 		var denial pgtype.Text
 		var issuedAt, expiresAt *time.Time
 		now := time.Now().UTC()
 
 		if decision.Status == domain.CoGSApproved {
-			serial = pgtype.Text{Valid: false} // DB will generate via sequence
 			issuedAt = &now
 			exp := now.Add(90 * 24 * time.Hour)
 			expiresAt = &exp
@@ -314,7 +340,6 @@ func RegisterRoutes(api huma.API, pool *pgxpool.Pool, auth ActorAuth) {
 
 		rec, err := q.InsertCoGSRequest(ctx, sqlcgen.InsertCoGSRequestParams{
 			AdvocateID:         advUUID,
-			CertificateSerial:  serial,
 			EcitizenPaymentRef: in.Body.EcitizenPaymentRef,
 			Status:             string(decision.Status),
 			DenialReasonCode:   denial,
@@ -334,6 +359,9 @@ func RegisterRoutes(api huma.API, pool *pgxpool.Pool, auth ActorAuth) {
 				Rationale         string            `json:"rationale"`
 			}
 		}{}
+		if err := tx.Commit(ctx); err != nil {
+			return nil, dbError("commit clearance", err)
+		}
 		res.Body.CoGSID = rec.CogsID.String()
 		res.Body.Status = decision.Status
 		res.Body.CertificateSerial = rec.CertificateSerial.String // Use DB-generated serial
@@ -402,6 +430,9 @@ func RegisterRoutes(api huma.API, pool *pgxpool.Pool, auth ActorAuth) {
 			return nil
 		})
 		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil, huma.Error403Forbidden("mediator must match authenticated officer")
+			}
 			if errors.Is(err, db.ErrInvalidSecurityRole) {
 				return nil, huma.Error403Forbidden("invalid security role", fmt.Errorf("ERR_INVALID_SECURITY_ROLE"))
 			}

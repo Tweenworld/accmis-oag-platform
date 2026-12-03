@@ -26,10 +26,10 @@ type acNode struct {
 	extra      map[rune]int32
 	fail       int32
 	output     CrisisClassification
-	patternLen int // byte length of matched lowercase ASCII/UTF-8 phrase
+	patternLen int // length of matched phrase in runes
 }
 
-var compiledAC = buildAhoCorasick()
+var compiledAC, maxPhraseRunes = buildAhoCorasick()
 
 func (n *acNode) get(r rune) int32 {
 	if r < 128 {
@@ -52,26 +52,28 @@ func (n *acNode) set(r rune, target int32) {
 	n.extra[r] = target
 }
 
-func buildAhoCorasick() []acNode {
+func buildAhoCorasick() ([]acNode, int) {
+	longest := 0
 	arena := []acNode{{}}
 
-		add := func(phrase string, flag CrisisClassification) {
-			curr := int32(0)
-			runeCount := 0
-			for _, r := range phrase {
-				r = unicode.ToLower(r)
-				nxt := arena[curr].get(r)
-				if nxt == 0 {
-					nxt = int32(len(arena))
-					arena = append(arena, acNode{})
-					arena[curr].set(r, nxt)
-				}
-				curr = nxt
-				runeCount++
+	add := func(phrase string, flag CrisisClassification) {
+		curr := int32(0)
+		runeCount := 0
+		for _, r := range phrase {
+			r = unicode.ToLower(r)
+			nxt := arena[curr].get(r)
+			if nxt == 0 {
+				nxt = int32(len(arena))
+				arena = append(arena, acNode{})
+				arena[curr].set(r, nxt)
 			}
-			arena[curr].output = flag
-			arena[curr].patternLen = runeCount // Store in runes, not bytes
+			curr = nxt
+			runeCount++
 		}
+		longest = max(longest, runeCount)
+		arena[curr].output = flag
+		arena[curr].patternLen = runeCount // Store in runes, not bytes
+	}
 
 	for _, p := range []string{
 		"kill myself", "commit suicide", "end my life", "want to die",
@@ -127,7 +129,7 @@ func buildAhoCorasick() []acNode {
 			propagate(u, r, v)
 		}
 	}
-	return arena
+	return arena, longest
 }
 
 // EvaluateNarrativeCrisis scans narrative UTF-8 bytes in strict O(N) single-pass time
@@ -139,10 +141,12 @@ func EvaluateNarrativeCrisis(narrative string) CrisisAssessment {
 	n := len(narrative)
 
 	// Track recent rune start offsets for accurate match boundary calculation.
-	// Max phrase length in runes is ~6 ("kujiua", "kujitoa uhai" = 2 words but "kujitoa uhai" has 8 runes)
-	// We'll use a small fixed buffer of 16 runes to be safe.
-	const maxPhraseRunes = 16
-	var runeStartOffsets [maxPhraseRunes]int
+	var local [32]int
+	runeStartOffsets := local[:]
+	if maxPhraseRunes > len(local) {
+		runeStartOffsets = make([]int, maxPhraseRunes)
+	}
+	previousSpace := false
 	runeCount := 0
 
 	for i := 0; i < n; {
@@ -150,13 +154,14 @@ func EvaluateNarrativeCrisis(narrative string) CrisisAssessment {
 
 		// Normalize all whitespace to single ASCII space, skip consecutive spaces
 		if unicode.IsSpace(r) {
-			if runeCount > 0 && runeStartOffsets[(runeCount-1)%maxPhraseRunes] == i-size {
+			if previousSpace {
 				// Previous rune was also a space - skip this one
 				i += size
 				continue
 			}
 			r = ' '
 		}
+		previousSpace = r == ' '
 
 		runeStartOffsets[runeCount%maxPhraseRunes] = i
 		runeCount++
