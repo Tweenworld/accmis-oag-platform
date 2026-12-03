@@ -24,6 +24,25 @@ const SignalInstallmentVerified = "INSTALLMENT_VERIFIED_SIGNAL"
 // SafeHarborSettlementWorkflow monitors agreed monthly restitution installments
 // and auto-escalates to Tribunal prosecution upon confirmed default (R19).
 func SafeHarborSettlementWorkflow(ctx workflow.Context, in SafeHarborPlanInput) (string, error) {
+	duplicateDateErr := func() error {
+		return temporal.NewNonRetryableApplicationError(
+			"settlement installments must have distinct due dates", "DuplicateInstallmentDate", nil)
+	}
+	hasDuplicateDate := false
+	seen := make(map[time.Time]bool, len(in.InstallmentDates))
+	for _, dueDate := range in.InstallmentDates {
+		key := dueDate.UTC()
+		if seen[key] {
+			hasDuplicateDate = true
+			// An execution with existing timer history must still replay that history.
+			if workflow.GetVersion(ctx, "reject-duplicate-installment-dates", workflow.DefaultVersion, 1) == 1 {
+				return "", duplicateDateErr()
+			}
+			break
+		}
+		seen[key] = true
+	}
+
 	actCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
 		StartToCloseTimeout: 30 * time.Second,
 		RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: 5},
@@ -81,6 +100,11 @@ func SafeHarborSettlementWorkflow(ctx workflow.Context, in SafeHarborPlanInput) 
 			}
 			return "DEFAULTED_ESCALATED_TO_DT", nil
 		}
+	}
+
+	// Existing executions can replay their timers but must fail before scheduling a new closure.
+	if hasDuplicateDate && workflow.GetVersion(ctx, "block-duplicate-installment-closure", workflow.DefaultVersion, 1) == 1 {
+		return "", duplicateDateErr()
 	}
 
 	var activities *StatutoryActivities

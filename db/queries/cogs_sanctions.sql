@@ -53,8 +53,18 @@ WHERE cogs_id = $1
 RETURNING *;
 
 -- name: LockCoGSClearanceInputs :exec
--- Include tables with no matching rows yet (a concurrent insertion changes clearance).
-LOCK TABLE advocates, advocate_sanctions, complaints, complaint_allegations IN SHARE MODE;
+-- Read clearance in a subsequent statement so it sees writers that committed while this waited.
+SELECT advocate_id FROM advocates WHERE advocate_id = $1 FOR SHARE;
+
+-- name: PrepareManuallyApprovedCoGS :execrows
+UPDATE cogs_requests
+SET status = 'APPROVED',
+    certificate_serial = 'COGS-' || EXTRACT(YEAR FROM NOW())::TEXT || '-' ||
+        LPAD(NEXTVAL('cogs_certificate_serial_seq')::TEXT, 5, '0'),
+    issued_at = NOW(),
+    expires_at = NOW() + INTERVAL '2160 hours'
+WHERE cogs_id = $1 AND advocate_id = $2 AND status = 'PENDING_REVIEW'
+  AND signed_pdf_worm_key IS NULL AND qr_cbor_signature_hex IS NULL;
 
 -- name: ClaimUnsignedCoGS :one
 UPDATE cogs_requests SET status = 'APPROVED'

@@ -218,6 +218,35 @@ func (a *StatutoryActivities) CloseReconciledComplaintActivity(ctx context.Conte
 	return a.ApplyApprovedDisposition(ctx, complaintID, "CLOSED_RECONCILED", "temporal-ihadr-watchdog")
 }
 
+// PrepareManuallyApprovedCoGSActivity commits the approval before the signing activity.
+func (a *StatutoryActivities) PrepareManuallyApprovedCoGSActivity(ctx context.Context, cogsID, advocateID string) error {
+	cogUUID, err := uuid.Parse(cogsID)
+	if err != nil {
+		return fmt.Errorf("invalid cogs_id: %w", err)
+	}
+	advUUID, err := uuid.Parse(advocateID)
+	if err != nil {
+		return fmt.Errorf("invalid advocate_id: %w", err)
+	}
+	q := sqlcgen.New(a.Pool)
+	n, err := q.PrepareManuallyApprovedCoGS(ctx, sqlcgen.PrepareManuallyApprovedCoGSParams{
+		CogsID: cogUUID, AdvocateID: advUUID,
+	})
+	if err != nil || n == 1 {
+		return err
+	}
+
+	// A retry after commit (or an already approved request) must keep its original metadata.
+	req, err := q.GetCoGSRequestByID(ctx, cogUUID)
+	if err != nil {
+		return err
+	}
+	if req.AdvocateID != advUUID || req.Status != "APPROVED" {
+		return errors.New("CoGS request is not eligible for manual approval")
+	}
+	return nil
+}
+
 func (a *StatutoryActivities) IssueAndSignCoGSActivity(ctx context.Context, cogsID, advocateID string) error {
 	cogUUID, err := uuid.Parse(cogsID)
 	if err != nil {
@@ -230,7 +259,7 @@ func (a *StatutoryActivities) IssueAndSignCoGSActivity(ctx context.Context, cogs
 	activity.RecordHeartbeat(ctx, "signing_pqc_cogs")
 
 	return a.withAuditTx(ctx, func(q *sqlcgen.Queries) error {
-		if err := q.LockCoGSClearanceInputs(ctx); err != nil {
+		if err := q.LockCoGSClearanceInputs(ctx, advUUID); err != nil {
 			return err
 		}
 		req, err := q.ClaimUnsignedCoGS(ctx, sqlcgen.ClaimUnsignedCoGSParams{CogsID: cogUUID, AdvocateID: advUUID})

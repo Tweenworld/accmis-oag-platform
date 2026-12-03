@@ -314,7 +314,7 @@ func RegisterRoutes(api huma.API, pool *pgxpool.Pool, auth ActorAuth) {
 		}
 		defer tx.Rollback(ctx)
 		q := sqlcgen.New(tx)
-		if err := q.LockCoGSClearanceInputs(ctx); err != nil {
+		if err := q.LockCoGSClearanceInputs(ctx, advUUID); err != nil {
 			return nil, dbError("lock clearance inputs", err)
 		}
 		facts, err := q.GetAdvocateCoGSClearanceFacts(ctx, advUUID)

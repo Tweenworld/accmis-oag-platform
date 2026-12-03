@@ -1,10 +1,14 @@
 package workflows
 
 import (
-	"github.com/stretchr/testify/mock"
-	"go.temporal.io/sdk/testsuite"
+	"errors"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/mock"
+	"go.temporal.io/sdk/temporal"
+	"go.temporal.io/sdk/testsuite"
+	"go.temporal.io/sdk/workflow"
 )
 
 func TestSettlementRetainsFutureVerification(t *testing.T) {
@@ -36,4 +40,34 @@ func TestSettlementRetainsFutureVerification(t *testing.T) {
 		}
 		env.AssertExpectations(t)
 	}
+}
+
+func TestSettlementRejectsDuplicateDueDates(t *testing.T) {
+	var suite testsuite.WorkflowTestSuite
+	env := suite.NewTestWorkflowEnvironment()
+	due := env.Now().Add(time.Hour).UTC()
+	sameInstant := due.In(time.FixedZone("EAT", 3*60*60))
+	env.ExecuteWorkflow(SafeHarborSettlementWorkflow, SafeHarborPlanInput{"case", []time.Time{due, sameInstant}, 1})
+	var workflowErr *temporal.ApplicationError
+	if err := env.GetWorkflowError(); !errors.As(err, &workflowErr) ||
+		workflowErr.Type() != "DuplicateInstallmentDate" || !workflowErr.NonRetryable() {
+		t.Fatalf("expected duplicate installment date error, got %v", err)
+	}
+}
+
+func TestSettlementWithExistingTimerHistoryRejectsDuplicateBeforeClosure(t *testing.T) {
+	var suite testsuite.WorkflowTestSuite
+	env := suite.NewTestWorkflowEnvironment()
+	env.OnGetVersion("reject-duplicate-installment-dates", workflow.DefaultVersion, 1).
+		Return(workflow.DefaultVersion).Once()
+	due := env.Now().Add(time.Hour)
+	env.RegisterDelayedCallback(func() {
+		env.SignalWorkflow(SignalInstallmentVerified, InstallmentVerifiedSignal{due})
+	}, time.Minute)
+	env.ExecuteWorkflow(SafeHarborSettlementWorkflow, SafeHarborPlanInput{"case", []time.Time{due, due}, 1})
+	var workflowErr *temporal.ApplicationError
+	if err := env.GetWorkflowError(); !errors.As(err, &workflowErr) || workflowErr.Type() != "DuplicateInstallmentDate" {
+		t.Fatalf("expected duplicate installment date error before closing, got %v", err)
+	}
+	env.AssertExpectations(t)
 }

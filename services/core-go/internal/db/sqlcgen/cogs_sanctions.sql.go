@@ -219,11 +219,35 @@ func (q *Queries) InsertCoGSRequest(ctx context.Context, arg InsertCoGSRequestPa
 }
 
 const lockCoGSClearanceInputs = `-- name: LockCoGSClearanceInputs :exec
-LOCK TABLE advocates, advocate_sanctions, complaints, complaint_allegations IN SHARE MODE
+SELECT advocate_id FROM advocates WHERE advocate_id = $1 FOR SHARE
 `
 
-// Include tables with no matching rows yet (a concurrent insertion changes clearance).
-func (q *Queries) LockCoGSClearanceInputs(ctx context.Context) error {
-	_, err := q.db.Exec(ctx, lockCoGSClearanceInputs)
+// Read clearance in a subsequent statement so it sees writers that committed while this waited.
+func (q *Queries) LockCoGSClearanceInputs(ctx context.Context, advocateID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, lockCoGSClearanceInputs, advocateID)
 	return err
+}
+
+const prepareManuallyApprovedCoGS = `-- name: PrepareManuallyApprovedCoGS :execrows
+UPDATE cogs_requests
+SET status = 'APPROVED',
+    certificate_serial = 'COGS-' || EXTRACT(YEAR FROM NOW())::TEXT || '-' ||
+        LPAD(NEXTVAL('cogs_certificate_serial_seq')::TEXT, 5, '0'),
+    issued_at = NOW(),
+    expires_at = NOW() + INTERVAL '2160 hours'
+WHERE cogs_id = $1 AND advocate_id = $2 AND status = 'PENDING_REVIEW'
+  AND signed_pdf_worm_key IS NULL AND qr_cbor_signature_hex IS NULL
+`
+
+type PrepareManuallyApprovedCoGSParams struct {
+	CogsID     uuid.UUID `json:"cogs_id"`
+	AdvocateID uuid.UUID `json:"advocate_id"`
+}
+
+func (q *Queries) PrepareManuallyApprovedCoGS(ctx context.Context, arg PrepareManuallyApprovedCoGSParams) (int64, error) {
+	result, err := q.db.Exec(ctx, prepareManuallyApprovedCoGS, arg.CogsID, arg.AdvocateID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

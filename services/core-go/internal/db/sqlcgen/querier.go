@@ -42,9 +42,10 @@ type Querier interface {
 	// Returns 0 rows if app.user_role is PROSECUTOR/COUNSEL/CLERK due to FORCE ROW LEVEL SECURITY
 	ListIHADRNotesByComplaint(ctx context.Context, complaintID uuid.UUID) ([]IhadrMediationNote, error)
 	ListSoppecCategoryBreakdown(ctx context.Context) ([]VSoppecCategoryBreakdown, error)
-	// Include tables with no matching rows yet (a concurrent insertion changes clearance).
-	LockCoGSClearanceInputs(ctx context.Context) error
+	// Read clearance in a subsequent statement so it sees writers that committed while this waited.
+	LockCoGSClearanceInputs(ctx context.Context, advocateID uuid.UUID) error
 	MarkHelpFormConverted(ctx context.Context, helpFormID uuid.UUID) error
+	PrepareManuallyApprovedCoGS(ctx context.Context, arg PrepareManuallyApprovedCoGSParams) (int64, error)
 	RegisterComplaintFromHelpForm(ctx context.Context, arg RegisterComplaintFromHelpFormParams) (Complaint, error)
 	// Bilingual trigram fuzzy search across name, law firm, town & building
 	// Pair with SET LOCAL pg_trgm.word_similarity_threshold = 0.30 in the calling transaction.
