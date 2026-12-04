@@ -20,13 +20,21 @@ prost = "0.13"
 # Cryptography, Digesting & Hybrid Post-Quantum PKI (Ed25519 + NIST ML-DSA)
 sha2 = "0.10"
 hex = "0.4"
-ed25519-dalek = { version = "2.1", features = ["rand_core"] }
-pqcrypto-dilithium = "0.5"
-pqcrypto-traits = "0.3"
+ed25519-dalek = { version = "2.1", features = ["rand_core", "zeroize"] }
+# FIPS 204 (final) ML-DSA-65. Replaces pre-standard pqcrypto-dilithium 0.5 (Dilithium3 round-3
+# transcript), whose signatures do not verify under a FIPS 204 ML-DSA-65 verifier (M-22).
+ml-dsa = { version = "0.1.2", default-features = false, features = ["alloc", "zeroize"] }
 rand = "0.8"
+# Volatile zeroing of raw evidence / tile buffers on drop, including cancellation (M-13).
+zeroize = { version = "1.8", features = ["std"] }
+# RS256 verification of Keycloak dual-custody tokens (M-07); already linked via rustls.
+ring = "0.17"
+base64 = "0.22"
 
 # Content Disarm & Reconstruction (CDR), PDF/A Bates Stamping & Canvas DLP Tiling
 lopdf = "0.42"
+# Pure-Rust (#![forbid(unsafe_code)]) PDF rasterizer for DLP tiles of sealed PDFs (M-11).
+hayro = "0.9"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 qrcode = { version = "0.14", default-features = false, features = ["image"] }
 ciborium = "0.2"
