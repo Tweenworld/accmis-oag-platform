@@ -260,6 +260,13 @@ message ExportSubpoenaBundleRequest {
   repeated SubpoenaEvidenceItem evidence_items = 7;
   bytes ledger_appendix_json = 8;
   bytes audit_trail_appendix_json = 9;
+  // Dual custody is verified by the vault itself against the Keycloak realm JWKS (R30/R34):
+  // the requester's RS256 access token (sub MUST equal requester_sub) and the approver's
+  // step-up approval token (the X-Subpoena-Approval JWT; sub MUST equal
+  // break_glass_approver_sub, acr MUST be the step-up level, and its
+  // subpoena_export_approval grant MUST match this request; jti is single-use).
+  string requester_access_token = 10;
+  string dual_custody_approval_token = 11;
 }
 
 message ExportSubpoenaBundleResponse {

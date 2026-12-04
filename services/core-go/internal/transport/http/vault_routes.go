@@ -333,6 +333,8 @@ func RegisterVaultRoutes(
 		Summary:       "Generate dual-custody Bates-stamped PDF/A-1b subpoena bundle",
 	}, func(ctx context.Context, in *struct {
 		ApprovalToken string `header:"X-Subpoena-Approval" required:"true"`
+		// Already verified by requireActor; forwarded so the vault can verify it independently.
+		Authorization string `header:"Authorization"`
 		Body          struct {
 			SubpoenaReference   string   `json:"subpoena_reference" required:"true"`
 			RequestingAuthority string   `json:"requesting_authority" required:"true"`
@@ -374,6 +376,10 @@ func RegisterVaultRoutes(
 		if err := domain.ValidateSubpoenaDualCustody(actor.Subject, proof.Subject, approval.ACR, in.Body.SubpoenaReference); err != nil {
 			return nil, huma.Error403Forbidden(err.Error())
 		}
+		requesterToken, ok := bearerToken(in.Authorization)
+		if !ok {
+			return nil, huma.Error401Unauthorized("valid Keycloak access token required")
+		}
 		if vault == nil {
 			return nil, huma.Error503ServiceUnavailable("crypto-vault-rust gRPC client unavailable")
 		}
@@ -381,13 +387,17 @@ func RegisterVaultRoutes(
 		expCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 
+		// The vault re-verifies both tokens against Keycloak itself (defense in depth): it does
+		// not trust these subjects merely because core-go asserts them.
 		resp, err := vault.ExportSubpoenaBundle(expCtx, &vaultpb.ExportSubpoenaBundleRequest{
-			SubpoenaReference:     in.Body.SubpoenaReference,
-			RequestingAuthority:   in.Body.RequestingAuthority,
-			RequesterSub:          actor.Subject,
-			BreakGlassApproverSub: proof.Subject,
-			BatesPrefix:           in.Body.BatesPrefix,
-			ComplaintRefs:         in.Body.ComplaintRefs,
+			SubpoenaReference:        in.Body.SubpoenaReference,
+			RequestingAuthority:      in.Body.RequestingAuthority,
+			RequesterSub:             actor.Subject,
+			BreakGlassApproverSub:    proof.Subject,
+			BatesPrefix:              in.Body.BatesPrefix,
+			ComplaintRefs:            in.Body.ComplaintRefs,
+			RequesterAccessToken:     requesterToken,
+			DualCustodyApprovalToken: in.ApprovalToken,
 		})
 		if err != nil {
 			return nil, huma.Error502BadGateway("vault ExportSubpoenaBundle failed", err)
