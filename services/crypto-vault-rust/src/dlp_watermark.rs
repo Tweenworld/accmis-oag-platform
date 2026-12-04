@@ -3,6 +3,7 @@ use image::{
     ColorType, ImageEncoder, RgbaImage,
 };
 use sha2::{Digest, Sha256};
+use zeroize::Zeroizing;
 
 const fn build_ascii_font() -> [[u8; 7]; 96] {
     let mut table = [[0u8; 7]; 96];
@@ -64,7 +65,7 @@ fn glyph_o1(ch: char) -> &'static [u8; 7] {
 
 #[allow(clippy::too_many_arguments)]
 pub fn render_watermarked_png_tile(
-    source_frame: Option<&RgbaImage>,
+    source_frame: &RgbaImage,
     tile_size_px: u32,
     page_number: i32,
     tile_x: i32,
@@ -76,28 +77,28 @@ pub fn render_watermarked_png_tile(
     let size = tile_size_px.clamp(256, 1024);
     let size_usize = size as usize;
     let row_stride = size_usize * 4;
-    let mut raw_rgba = vec![0u8; row_stride * size_usize];
+    // Plaintext evidence pixels: zeroed on drop (DropGuard semantics, AGENTS.md §9.6).
+    let mut raw_rgba = Zeroizing::new(vec![0u8; row_stride * size_usize]);
 
     // Fill warm archival paper background (#FBF9F5) via 4-byte chunk pattern
     for px in raw_rgba.as_chunks_mut::<4>().0 {
         px.copy_from_slice(&[251, 249, 245, 255]);
     }
 
-    let mut grid_cols = 1i32;
-    let mut grid_rows = 1i32;
-
-    if let Some(rgba) = source_frame {
-        let (w, h) = rgba.dimensions();
-        grid_cols = w.max(1).div_ceil(size) as i32;
-        grid_rows = h.max(1).div_ceil(size) as i32;
-
-        let src_x = (tile_x.max(0) as u32).saturating_mul(size).min(w.saturating_sub(1));
-        let src_y = (tile_y.max(0) as u32).saturating_mul(size).min(h.saturating_sub(1));
+    let (w, h) = source_frame.dimensions();
+    let grid_cols = i32::try_from(w.max(1).div_ceil(size)).unwrap_or(i32::MAX);
+    let grid_rows = i32::try_from(h.max(1).div_ceil(size)).unwrap_or(i32::MAX);
+    if tile_x < 0 || tile_y < 0 || tile_x >= grid_cols || tile_y >= grid_rows {
+        return Err(format!("ERR_TILE_OUT_OF_RANGE: ({tile_x},{tile_y}) outside {grid_cols}x{grid_rows} grid"));
+    }
+    {
+        let src_x = (tile_x as u32) * size;
+        let src_y = (tile_y as u32) * size;
         let copy_w = size.min(w - src_x) as usize;
         let copy_h = size.min(h - src_y) as usize;
 
         // Direct row-by-row memcpy without allocating an intermediate cropped RgbaImage
-        let src_raw = rgba.as_raw();
+        let src_raw = source_frame.as_raw();
         let src_stride = (w as usize) * 4;
         let copy_bytes = copy_w * 4;
         let src_x_bytes = (src_x as usize) * 4;
@@ -162,7 +163,7 @@ pub fn render_watermarked_png_tile(
     let mut png_bytes = Vec::with_capacity(32 * 1024);
     let encoder = PngEncoder::new_with_quality(&mut png_bytes, CompressionType::Fast, FilterType::Sub);
     encoder
-        .write_image(&raw_rgba, size, size, ColorType::Rgba8.into())
+        .write_image(raw_rgba.as_slice(), size, size, ColorType::Rgba8.into())
         .map_err(|e| format!("ERR_TILE_PNG_ENCODE: {e}"))?;
 
     Ok((png_bytes, grid_cols, grid_rows))

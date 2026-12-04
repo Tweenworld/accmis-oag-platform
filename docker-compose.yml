@@ -161,14 +161,34 @@ services:
     volumes:
       # Provision server.crt, server.key, and client-ca.crt before starting the vault.
       - "${VAULT_TLS_DIR:-./infra/vault-tls}:/run/vault-tls:ro"
+    # Decoded DLP pages are cached up to VAULT_TILE_CACHE_BYTES; leave headroom for one 64 MiB
+    # evidence upload, CDR re-encoding and two concurrent page rasterizations (M-28).
+    mem_limit: 1536m
+    healthcheck:
+      # Distroless has no shell/curl: the binary probes its own /readyz (WORM, keyring, TSA).
+      test: ["CMD", "/accmis-crypto-vault", "--healthcheck"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
     environment:
+      # 'production' (the binary's default) requires persistent keys, VAULT_TSA_URL and mTLS.
+      # The local stack opts into development explicitly; never ship this override.
+      VAULT_MODE: "${VAULT_MODE:-development}"
       GRPC_LISTEN_ADDR: "0.0.0.0:50051"
-      # Development only: opt in to the listener before vault RPCs are implemented.
-      VAULT_ALLOW_UNIMPLEMENTED: "${VAULT_ALLOW_UNIMPLEMENTED:-0}"
+      VAULT_HEALTH_LISTEN_ADDR: "0.0.0.0:8080"
       SEAWEED_S3_ENDPOINT: "http://seaweedfs:8333"
       SEAWEED_WORM_BUCKET: "accmis-sec106b-worm"
       OPENBAO_ADDR: "http://openbao:8200"
       OPENBAO_TOKEN: ${OPENBAO_ROOT_TOKEN:-dev_openbao_sovereign_token}
+      OPENBAO_KEYRING_PATH: "${OPENBAO_KEYRING_PATH:-secret/data/accmis/crypto-vault/keyring}"
+      # Sovereign on-premise RFC 3161 TSA endpoint (required in production).
+      VAULT_TSA_URL: "${VAULT_TSA_URL:-}"
+      KEYCLOAK_ISSUER_URL: "${KEYCLOAK_ISSUER_URL:-http://localhost:8080/realms/acc-staff}"
+      KEYCLOAK_JWKS_URL: "${KEYCLOAK_JWKS_URL:-http://keycloak:8080/realms/acc-staff/protocol/openid-connect/certs}"
+      KEYCLOAK_API_AUDIENCE: "${KEYCLOAK_API_AUDIENCE:-accmis-core-go-api}"
+      VAULT_APPROVAL_REQUIRED_ACR: "mfa"
+      VAULT_TILE_CACHE_BYTES: "268435456"
       K_ANONYMITY_MIN_CELL_SIZE: "5"
 
   core-go-api:
@@ -188,7 +208,7 @@ services:
       nats:
         condition: service_healthy
       crypto-vault-rust:
-        condition: service_started
+        condition: service_healthy
       opa:
         condition: service_started
       temporal:

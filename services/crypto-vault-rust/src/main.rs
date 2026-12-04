@@ -1,10 +1,22 @@
 #![forbid(unsafe_code)]
+// tonic RPC handlers must return `tonic::Status` (176 B); every fallible helper on the request path
+// returns it directly so `?` composes without conversions. Boxing would add a heap allocation per
+// error for no benefit, so the size lint is intentionally relaxed crate-wide.
+#![allow(clippy::result_large_err)]
 
+mod canonical;
 mod cdr_sanitizer;
 mod cogs_signer;
+mod config;
 mod dlp_watermark;
+mod dual_custody;
+mod health;
+mod ids;
+mod keyring;
 mod oais_packager;
+mod pdf_render;
 mod privacy_scrubber;
+mod rfc3161;
 mod s3_worm;
 mod sec106b_sealer;
 mod tile_cache;
@@ -16,31 +28,111 @@ pub mod vaultpb {
 
 use aws_config::BehaviorVersion;
 use aws_sdk_s3::{config::Region, Client as S3Client};
-use cogs_signer::VaultKeyring;
+use config::{VaultConfig, VaultMode};
+use keyring::VaultKeyring;
+use sec106b_sealer::{EvidenceBuffer, SealDeps, SealInput, MAX_EVIDENCE_BYTES};
 use sha2::{Digest, Sha256};
-use std::{net::SocketAddr, sync::Arc, time::Duration};
+use std::sync::{atomic::Ordering, Arc};
+use std::time::Duration;
 use tile_cache::DecodedDocCache;
-use tonic::{transport::Server, Request, Response, Status, Streaming};
-use tracing::{info, Level};
+use tonic::transport::{Certificate, Identity, Server, ServerTlsConfig};
+use tonic::{Request, Response, Status, Streaming};
+use tracing::{info, warn, Level};
 use vaultpb::{
     seal_evidence_request::Payload as SealPayload,
     sovereign_vault_service_server::{SovereignVaultService, SovereignVaultServiceServer},
     ComputeAuditMerkleHashRequest, ComputeAuditMerkleHashResponse, ExportSubpoenaBundleRequest,
-    ExportSubpoenaBundleResponse, PackageOaisArchiveRequest, PackageOaisArchiveResponse,
+    ExportSubpoenaBundleResponse, ExportTargetSystem, PackageOaisArchiveRequest, PackageOaisArchiveResponse,
     RedactWhistleblowerRequest, RedactWhistleblowerResponse, RenderWatermarkedTileRequest,
     RenderWatermarkedTileResponse, ScrubAggregateMetricsRequest, ScrubAggregateMetricsResponse,
-    SealEvidenceRequest, SealEvidenceResponse, SignCoGsCertificateRequest,
-    SignCoGsCertificateResponse, VerifyCoGsqrTokenRequest, VerifyCoGsqrTokenResponse,
-    VerifyEvidenceIntegrityRequest, VerifyEvidenceIntegrityResponse,
+    SealEvidenceRequest, SealEvidenceResponse, SignCoGsCertificateRequest, SignCoGsCertificateResponse,
+    SubpoenaEvidenceItem, VerifyCoGsqrTokenRequest, VerifyCoGsqrTokenResponse, VerifyEvidenceIntegrityRequest,
+    VerifyEvidenceIntegrityResponse,
 };
+use zeroize::Zeroizing;
 
-const MAX_STREAM_BYTES: usize = 64 * 1024 * 1024;
+const MAX_GRPC_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 
 struct VaultServiceImpl {
     s3: S3Client,
     bucket: String,
     keyring: Arc<VaultKeyring>,
     doc_cache: Arc<DecodedDocCache>,
+    http: reqwest::Client,
+    tsa_url: Option<String>,
+    k_floor: i64,
+    oidc: Option<Arc<dual_custody::OidcVerifier>>,
+}
+
+impl VaultServiceImpl {
+    fn deps(&self) -> SealDeps<'_> {
+        SealDeps {
+            s3: &self.s3,
+            bucket: &self.bucket,
+            keyring: &self.keyring,
+            http: &self.http,
+            tsa_url: self.tsa_url.as_deref(),
+        }
+    }
+}
+
+fn evidence_refs(items: Vec<SubpoenaEvidenceItem>) -> Vec<oais_packager::EvidenceRef> {
+    items
+        .into_iter()
+        .map(|i| oais_packager::EvidenceRef {
+            evidence_id: i.evidence_id,
+            exhibit_label: i.exhibit_label,
+            worm_key: i.seaweed_worm_key,
+            sha256: i.sha256_digest.to_ascii_lowercase(),
+            certificate_worm_key: i.s106b_certificate_worm_key,
+        })
+        .collect()
+}
+
+/// Reads the client stream under the vault.proto contract: metadata first and only first,
+/// then chunks totalling exactly `declared_byte_size` (M-01, M-03). The buffer is allocated
+/// once at the declared size (no reallocation copies left behind) and is zeroed on every
+/// exit path, including cancellation (M-13).
+async fn read_seal_stream(
+    stream: &mut Streaming<SealEvidenceRequest>,
+) -> Result<(vaultpb::SealEvidenceMetadata, EvidenceBuffer), Status> {
+    let first = stream
+        .message()
+        .await?
+        .ok_or_else(|| Status::invalid_argument("ERR_EMPTY_STREAM: metadata message required"))?;
+    let meta = match first.payload {
+        Some(SealPayload::Metadata(m)) => m,
+        Some(SealPayload::Chunk(_)) => return Err(Status::invalid_argument("ERR_CHUNK_BEFORE_METADATA")),
+        None => return Err(Status::invalid_argument("ERR_MISSING_PAYLOAD")),
+    };
+    let declared = usize::try_from(meta.declared_byte_size)
+        .map_err(|_| Status::invalid_argument("ERR_DECLARED_SIZE_MISMATCH: negative declared_byte_size"))?;
+    if declared > MAX_EVIDENCE_BYTES {
+        return Err(Status::resource_exhausted("ERR_PAYLOAD_TOO_LARGE: exceeds 64 MiB limit"));
+    }
+    ids::opaque_id(&meta.evidence_id, "evidence_id")?;
+    ids::case_ref(&meta.complaint_or_helpform_ref, "complaint_or_helpform_ref")?;
+
+    let mut buf: EvidenceBuffer = Zeroizing::new(Vec::with_capacity(declared));
+    while let Some(msg) = stream.message().await? {
+        match msg.payload {
+            Some(SealPayload::Chunk(chunk)) => {
+                let chunk = Zeroizing::new(chunk);
+                if buf.len().saturating_add(chunk.len()) > declared {
+                    return Err(Status::invalid_argument("ERR_DECLARED_SIZE_MISMATCH: more bytes than declared"));
+                }
+                buf.extend_from_slice(&chunk);
+            }
+            Some(SealPayload::Metadata(_)) => {
+                return Err(Status::invalid_argument("ERR_METADATA_AFTER_FIRST_MESSAGE"));
+            }
+            None => return Err(Status::invalid_argument("ERR_MISSING_PAYLOAD")),
+        }
+    }
+    if buf.len() != declared {
+        return Err(Status::invalid_argument("ERR_DECLARED_SIZE_MISMATCH: fewer bytes than declared"));
+    }
+    Ok((meta, buf))
 }
 
 #[tonic::async_trait]
@@ -50,61 +142,26 @@ impl SovereignVaultService for VaultServiceImpl {
         request: Request<Streaming<SealEvidenceRequest>>,
     ) -> Result<Response<SealEvidenceResponse>, Status> {
         let mut stream = request.into_inner();
-        let mut evidence_id = String::new();
-        let mut complaint_ref = String::new();
-        let mut mime_type = String::new();
-        let mut declared_size: i64 = 0;
-        let mut payload: Option<Vec<u8>> = None;
-
-        while let Some(msg) = stream.message().await? {
-            match msg.payload {
-                Some(SealPayload::Metadata(meta)) => {
-                    evidence_id = meta.evidence_id;
-                    complaint_ref = meta.complaint_or_helpform_ref;
-                    mime_type = meta.mime_type;
-                    declared_size = meta.declared_byte_size;
-                    let hint = usize::try_from(declared_size.max(0)).unwrap_or(0);
-                    if hint > MAX_STREAM_BYTES {
-                        return Err(Status::invalid_argument("ERR_PAYLOAD_TOO_LARGE: exceeds 64 MiB limit"));
-                    }
-                    payload = Some(Vec::with_capacity(hint));
-                }
-                Some(SealPayload::Chunk(bytes)) => {
-                    let buf = payload.get_or_insert_with(Vec::new);
-                    if buf.len().saturating_add(bytes.len()) > MAX_STREAM_BYTES {
-                        return Err(Status::invalid_argument("ERR_PAYLOAD_TOO_LARGE: exceeds 64 MiB limit"));
-                    }
-                    buf.extend_from_slice(&bytes);
-                }
-                None => {}
-            }
-        }
-
-        let raw = payload.unwrap_or_default();
-        if declared_size > 0 && i64::try_from(raw.len()).unwrap_or(-1) != declared_size {
-            return Err(Status::invalid_argument("ERR_DECLARED_SIZE_MISMATCH"));
-        }
-
-        let sealed = sec106b_sealer::seal_and_persist_evidence(
-            &self.s3,
-            &self.bucket,
-            &self.keyring,
-            &evidence_id,
-            &complaint_ref,
-            &mime_type,
-            raw,
-        )
-        .await
-        .map_err(|e| Status::invalid_argument(e.to_string()))?;
-
+        let (meta, raw) = read_seal_stream(&mut stream).await?;
+        let input = SealInput {
+            evidence_id: meta.evidence_id,
+            complaint_ref: meta.complaint_or_helpform_ref,
+            declared_mime_type: meta.mime_type,
+            original_filename: meta.original_filename,
+            uploader_sub: meta.uploader_sub,
+            intake_channel: meta.intake_channel,
+            is_physical_original_returned: meta.is_physical_original_returned,
+            physical_exhibit_bag_barcode: meta.physical_exhibit_bag_barcode,
+        };
+        let record = sec106b_sealer::seal_and_persist_evidence(&self.deps(), input, raw).await?;
         Ok(Response::new(SealEvidenceResponse {
-            seaweed_worm_key: sealed.seaweed_worm_key,
-            sha256_digest: sealed.sha256_digest,
-            rfc3161_timestamp_token: sealed.rfc3161_timestamp_token,
-            pqc_mldsa_signature: sealed.pqc_mldsa_signature,
-            s106b_certificate_worm_key: sealed.s106b_certificate_worm_key,
-            sanitized_byte_size: sealed.sanitized_byte_size,
-            sealed_at_utc: sealed.sealed_at_utc,
+            rfc3161_timestamp_token: record.rfc3161_token(),
+            pqc_mldsa_signature: record.mldsa65_sig(),
+            seaweed_worm_key: record.evidence_worm_key,
+            sha256_digest: record.sha256_digest,
+            s106b_certificate_worm_key: record.certificate_worm_key,
+            sanitized_byte_size: record.sanitized_byte_size,
+            sealed_at_utc: record.sealed_at_utc,
         }))
     }
 
@@ -113,31 +170,20 @@ impl SovereignVaultService for VaultServiceImpl {
         request: Request<VerifyEvidenceIntegrityRequest>,
     ) -> Result<Response<VerifyEvidenceIntegrityResponse>, Status> {
         let req = request.into_inner();
-        let bytes = s3_worm::get_worm_object(&self.s3, &self.bucket, &req.seaweed_worm_key)
-            .await
-            .map_err(Status::not_found)?;
-        let digest_bytes = Sha256::digest(&bytes);
-        let actual = hex::encode(digest_bytes);
-        if actual != req.expected_sha256_digest {
-            return Ok(Response::new(VerifyEvidenceIntegrityResponse {
-                is_valid: false,
-                actual_sha256_digest: actual,
-                failure_reason: "ERR_EVIDENCE_DIGEST_MISMATCH".to_string(),
-            }));
+        if !sec106b_sealer::is_evidence_key(&req.seaweed_worm_key) {
+            return Err(Status::invalid_argument("ERR_INVALID_IDENTIFIER: seaweed_worm_key"));
         }
-        if !req.pqc_mldsa_signature.is_empty()
-            && !self.keyring.verify_pq_detached(&digest_bytes, &req.pqc_mldsa_signature)
-        {
-            return Ok(Response::new(VerifyEvidenceIntegrityResponse {
-                is_valid: false,
-                actual_sha256_digest: actual,
-                failure_reason: "ERR_EVIDENCE_PQC_SIGNATURE_INVALID".to_string(),
-            }));
-        }
+        let outcome = sec106b_sealer::verify_sealed_evidence(
+            &self.deps(),
+            &req.seaweed_worm_key,
+            &req.expected_sha256_digest,
+            &req.pqc_mldsa_signature,
+        )
+        .await?;
         Ok(Response::new(VerifyEvidenceIntegrityResponse {
-            is_valid: true,
-            actual_sha256_digest: actual,
-            failure_reason: String::new(),
+            is_valid: outcome.failure.is_none(),
+            actual_sha256_digest: outcome.actual_sha256,
+            failure_reason: outcome.failure.unwrap_or_default().to_string(),
         }))
     }
 
@@ -146,23 +192,27 @@ impl SovereignVaultService for VaultServiceImpl {
         request: Request<SignCoGsCertificateRequest>,
     ) -> Result<Response<SignCoGsCertificateResponse>, Status> {
         let req = request.into_inner();
-        let signed = cogs_signer::sign_cogs_with_keyring(
+        let signed = cogs_signer::sign_and_persist(
+            &self.s3,
+            &self.bucket,
             &self.keyring,
-            &req.cogs_id,
-            &req.certificate_serial,
-            &req.p105_roll_number,
-            &req.advocate_full_name,
-            "ACTIVE",
-            &req.issued_at_utc,
-            &req.expires_at_utc,
+            cogs_signer::CoGSRequest {
+                cogs_id: &req.cogs_id,
+                serial: &req.certificate_serial,
+                p105: &req.p105_roll_number,
+                full_name: &req.advocate_full_name,
+                law_firm_name: &req.law_firm_name,
+                approved_by_counsel_name: &req.approved_by_counsel_name,
+                issued_at_utc: &req.issued_at_utc,
+                expires_at_utc: &req.expires_at_utc,
+            },
         )
-        .map_err(Status::internal)?;
-
+        .await?;
         Ok(Response::new(SignCoGsCertificateResponse {
-            signed_pdf_worm_key: signed.signed_pdf_worm_key,
-            pdf_sha256_digest: signed.pdf_sha256_digest,
-            qr_cbor_base45_token: signed.qr_cbor_base45_payload,
-            qr_cbor_signature_hex: signed.pqc_mldsa_signature_hex,
+            signed_pdf_worm_key: signed.pdf_worm_key,
+            pdf_sha256_digest: signed.pdf_sha256,
+            qr_cbor_base45_token: signed.qr_token,
+            qr_cbor_signature_hex: signed.mldsa65_sig_hex,
         }))
     }
 
@@ -171,25 +221,22 @@ impl SovereignVaultService for VaultServiceImpl {
         request: Request<VerifyCoGsqrTokenRequest>,
     ) -> Result<Response<VerifyCoGsqrTokenResponse>, Status> {
         let req = request.into_inner();
-        match cogs_signer::verify_cogs_qr_token(&self.keyring, &req.qr_cbor_base45_token) {
-            Ok(claim) => {
-                let canonical = format!(
-                    "{}|{}|{}|{}|{}|{}",
-                    claim.serial, claim.p105, claim.name, claim.status, claim.issued, claim.expires
-                );
+        match cogs_signer::verify_token(&self.s3, &self.bucket, &self.keyring, &req.qr_cbor_base45_token).await {
+            Ok(record) => Ok(Response::new(VerifyCoGsqrTokenResponse {
+                cryptographic_signature_valid: true,
+                certificate_serial: record.claim.serial,
+                p105_roll_number: record.claim.p105,
+                issued_at_utc: record.claim.issued,
+                expires_at_utc: record.claim.expires,
+                pdf_sha256_digest: record.pdf_sha256,
+            })),
+            Err(code) => {
+                info!(code, "CoGS QR token failed hybrid verification");
                 Ok(Response::new(VerifyCoGsqrTokenResponse {
-                    cryptographic_signature_valid: true,
-                    certificate_serial: claim.serial,
-                    p105_roll_number: claim.p105,
-                    issued_at_utc: claim.issued,
-                    expires_at_utc: claim.expires,
-                    pdf_sha256_digest: hex::encode(Sha256::digest(canonical.as_bytes())),
+                    cryptographic_signature_valid: false,
+                    ..Default::default()
                 }))
             }
-            Err(_) => Ok(Response::new(VerifyCoGsqrTokenResponse {
-                cryptographic_signature_valid: false,
-                ..Default::default()
-            })),
         }
     }
 
@@ -198,58 +245,65 @@ impl SovereignVaultService for VaultServiceImpl {
         request: Request<ScrubAggregateMetricsRequest>,
     ) -> Result<Response<ScrubAggregateMetricsResponse>, Status> {
         let req = request.into_inner();
-        let raw_buckets: Vec<privacy_scrubber::CountyMetricBucket> = req
+        let target = match ExportTargetSystem::try_from(req.target_system) {
+            Ok(ExportTargetSystem::OagLcms) => privacy_scrubber::Target::Lcms,
+            Ok(ExportTargetSystem::OagDashboard) => privacy_scrubber::Target::Dashboard,
+            _ => return Err(Status::invalid_argument("ERR_EXPORT_TARGET_REQUIRED: LCMS or DASHBOARD")),
+        };
+        ids::utc_timestamp(&req.snapshot_timestamp_utc, "snapshot_timestamp_utc")?;
+
+        // Caller-supplied labels are discarded; count those that differed from reference data.
+        let discarded_labels = req
             .county_cells
-            .into_iter()
-            .map(|b| privacy_scrubber::CountyMetricBucket {
-                county_code: b.county_code,
-                county_name: b.county_name,
-                office_region_id: b.office_region_id,
-                raw_complaint_count: b.complaint_count,
-                raw_recovered_kes: b.total_recovered_kes,
+            .iter()
+            .filter(|c| {
+                let authoritative = privacy_scrubber::KENYA_COUNTIES.iter().find(|(code, _, _)| *code == c.county_code);
+                match authoritative {
+                    Some((_, name, region)) => {
+                        (!c.county_name.is_empty() && c.county_name != *name)
+                            || (!c.office_region_id.is_empty() && c.office_region_id != *region)
+                    }
+                    None => true,
+                }
             })
-            .collect();
+            .count();
 
-        let (scrubbed, suppressed_count) =
-            privacy_scrubber::scrub_county_k_anonymity(&raw_buckets, req.k_anonymity_threshold);
-
-        let mut pii_redactions = 0i32;
-        let scrubbed_scalar: std::collections::BTreeMap<String, String> = req
-            .scalar_kpis
-            .into_iter()
-            .map(|(k, v)| {
-                let (clean, c) = privacy_scrubber::redact_kenyan_pii(&v);
-                pii_redactions += c;
-                (k, clean)
-            })
-            .collect();
-
-        let county_json: Vec<serde_json::Value> = scrubbed
-            .into_iter()
-            .map(|s| {
-                serde_json::json!({
-                    "county_code": s.county_code,
-                    "county_name": s.county_name,
-                    "office_region_id": s.office_region_id,
-                    "complaint_count": s.complaint_count,
-                    "total_recovered_kes": s.total_recovered_kes,
-                    "suppressed": s.suppressed,
+        let out = privacy_scrubber::scrub(privacy_scrubber::ScrubInput {
+            target,
+            k: i64::from(req.k_anonymity_threshold).max(self.k_floor),
+            snapshot_timestamp_utc: req.snapshot_timestamp_utc,
+            scalar_kpis: req.scalar_kpis.into_iter().collect(),
+            county_cells: req
+                .county_cells
+                .into_iter()
+                .map(|c| privacy_scrubber::CountyCellIn {
+                    county_code: c.county_code,
+                    complaint_count: c.complaint_count,
+                    total_recovered_kes: c.total_recovered_kes,
                 })
-            })
-            .collect();
+                .collect(),
+            soppec_cells: req
+                .soppec_cells
+                .into_iter()
+                .map(|s| privacy_scrubber::SoppecCellIn {
+                    soppec_code: s.soppec_code,
+                    allegation_count: s.allegation_count,
+                    total_claimed_kes: s.total_claimed_kes,
+                })
+                .collect(),
+            discarded_labels: i32::try_from(discarded_labels).unwrap_or(i32::MAX),
+        })
+        .map_err(|e| match e {
+            privacy_scrubber::ScrubError::Schema(_) => Status::internal(e.to_string()),
+            other => Status::invalid_argument(other.to_string()),
+        })?;
 
-        let payload = serde_json::to_vec(&serde_json::json!({
-            "snapshot_timestamp_utc": req.snapshot_timestamp_utc,
-            "scalar_kpis": scrubbed_scalar,
-            "county_cells": county_json,
-        }))
-        .map_err(|e| Status::internal(e.to_string()))?;
-
+        let payload = serde_json::to_vec(&out.payload).map_err(|e| Status::internal(e.to_string()))?;
         let payload_sha256 = hex::encode(Sha256::digest(&payload));
         Ok(Response::new(ScrubAggregateMetricsResponse {
             scrubbed_json_payload: payload,
-            suppressed_cells_count: suppressed_count,
-            pii_redactions_applied: pii_redactions,
+            suppressed_cells_count: out.suppressed_cells,
+            pii_redactions_applied: out.withheld_fields,
             payload_sha256,
         }))
     }
@@ -259,15 +313,14 @@ impl SovereignVaultService for VaultServiceImpl {
         request: Request<RedactWhistleblowerRequest>,
     ) -> Result<Response<RedactWhistleblowerResponse>, Status> {
         let req = request.into_inner();
-        let (redacted_text, replacement_count) = privacy_scrubber::redact_whistleblower_terms(
-            &req.whistleblower_token,
-            &req.raw_text,
-            &req.sensitive_terms,
-        );
-        Ok(Response::new(RedactWhistleblowerResponse {
-            redacted_text,
-            replacement_count,
-        }))
+        ids::inf_token(&req.whistleblower_token)?;
+        let (redacted_text, replacement_count) = tokio::task::spawn_blocking(move || {
+            privacy_scrubber::redact_whistleblower_terms(&req.whistleblower_token, &req.raw_text, &req.sensitive_terms)
+        })
+        .await
+        .map_err(|e| Status::internal(e.to_string()))?
+        .map_err(|e| Status::invalid_argument(e.to_string()))?;
+        Ok(Response::new(RedactWhistleblowerResponse { redacted_text, replacement_count }))
     }
 
     async fn render_watermarked_tile(
@@ -275,15 +328,21 @@ impl SovereignVaultService for VaultServiceImpl {
         request: Request<RenderWatermarkedTileRequest>,
     ) -> Result<Response<RenderWatermarkedTileResponse>, Status> {
         let req = request.into_inner();
-        let size = u32::try_from(req.tile_size_px.max(256)).unwrap_or(512);
-        let cached_frame = self
+        if req.page_number < 1 {
+            return Err(Status::invalid_argument("ERR_INVALID_PAGE_NUMBER: pages are 1-indexed"));
+        }
+        if req.viewer_staff_id.trim().is_empty() || req.viewer_ip_addr.trim().is_empty() {
+            return Err(Status::invalid_argument("ERR_CANARY_IDENTITY_REQUIRED: staff id and IP are mandatory"));
+        }
+        let size = u32::try_from(if req.tile_size_px <= 0 { 512 } else { req.tile_size_px }).unwrap_or(512);
+        let page = self
             .doc_cache
-            .get_or_fetch(&self.s3, &self.bucket, &req.seaweed_worm_key)
-            .await;
-
-        let (png_bytes, cols, rows) = tokio::task::spawn_blocking(move || {
+            .get_or_render(&self.s3, &self.bucket, &req.seaweed_worm_key, req.page_number)
+            .await?;
+        let total_pages = i32::try_from(page.total_pages).unwrap_or(i32::MAX);
+        let (png, cols, rows) = tokio::task::spawn_blocking(move || {
             dlp_watermark::render_watermarked_png_tile(
-                cached_frame.as_deref(),
+                &page.image,
                 size,
                 req.page_number,
                 req.tile_x,
@@ -295,11 +354,10 @@ impl SovereignVaultService for VaultServiceImpl {
         })
         .await
         .map_err(|e| Status::internal(e.to_string()))?
-        .map_err(Status::internal)?;
-
+        .map_err(Status::out_of_range)?;
         Ok(Response::new(RenderWatermarkedTileResponse {
-            watermarked_png_bytes: png_bytes,
-            total_pages: 1,
+            watermarked_png_bytes: png,
+            total_pages,
             grid_cols: cols,
             grid_rows: rows,
         }))
@@ -309,26 +367,30 @@ impl SovereignVaultService for VaultServiceImpl {
         &self,
         request: Request<ComputeAuditMerkleHashRequest>,
     ) -> Result<Response<ComputeAuditMerkleHashResponse>, Status> {
+        // NOTE: the '|'-joined encoding is kept bit-for-bit for compatibility with the existing
+        // audit_merkle_log chain (seeded hashes). See review notes: a length-prefixed v2 encoding
+        // should be introduced with a chain-version column rather than changed in place.
         let r = request.into_inner();
         let mut hasher = Sha256::new();
-        hasher.update(r.seq_id.to_string().as_bytes());
-        hasher.update(b"|");
-        hasher.update(r.prev_entry_hash.as_bytes());
-        hasher.update(b"|");
-        hasher.update(r.actor_sub.as_bytes());
-        hasher.update(b"|");
-        hasher.update(r.action_type.as_bytes());
-        hasher.update(b"|");
-        hasher.update(r.resource_table.as_bytes());
-        hasher.update(b"|");
-        hasher.update(r.resource_id.as_bytes());
-        hasher.update(b"|");
-        hasher.update(r.diff_json.as_bytes());
-        hasher.update(b"|");
-        hasher.update(r.occurred_at_utc.as_bytes());
-        Ok(Response::new(ComputeAuditMerkleHashResponse {
-            entry_hash: hex::encode(hasher.finalize()),
-        }))
+        for (i, part) in [
+            r.seq_id.to_string().as_bytes(),
+            r.prev_entry_hash.as_bytes(),
+            r.actor_sub.as_bytes(),
+            r.action_type.as_bytes(),
+            r.resource_table.as_bytes(),
+            r.resource_id.as_bytes(),
+            r.diff_json.as_bytes(),
+            r.occurred_at_utc.as_bytes(),
+        ]
+        .iter()
+        .enumerate()
+        {
+            if i > 0 {
+                hasher.update(b"|");
+            }
+            hasher.update(part);
+        }
+        Ok(Response::new(ComputeAuditMerkleHashResponse { entry_hash: hex::encode(hasher.finalize()) }))
     }
 
     async fn export_subpoena_bundle(
@@ -336,28 +398,59 @@ impl SovereignVaultService for VaultServiceImpl {
         request: Request<ExportSubpoenaBundleRequest>,
     ) -> Result<Response<ExportSubpoenaBundleResponse>, Status> {
         let req = request.into_inner();
-        if req.requester_sub.is_empty()
-            || req.break_glass_approver_sub.is_empty()
-            || req.requester_sub == req.break_glass_approver_sub
+        let oidc = self
+            .oidc
+            .as_ref()
+            .ok_or_else(|| Status::failed_precondition("ERR_DUAL_CUSTODY_REQUIRED: identity provider not configured"))?;
+        let now = chrono::Utc::now().timestamp();
+        let requester = oidc.verify(&req.requester_access_token, now).await?;
+        let approval = oidc.verify(&req.dual_custody_approval_token, now).await?;
+        let verified = dual_custody::check_scope(
+            &requester,
+            &approval,
+            &dual_custody::SubpoenaScope {
+                subpoena_reference: &req.subpoena_reference,
+                requester_sub: &req.requester_sub,
+                approver_sub: &req.break_glass_approver_sub,
+                complaint_refs: &req.complaint_refs,
+            },
+            oidc.required_acr(),
+        )?;
+
+        // Burn the approval (single use across all replicas) before producing anything.
+        let marker_key = format!("worm/ediscovery/approvals/{}.json", hex::encode(Sha256::digest(verified.jti.as_bytes())));
+        let marker = serde_json::to_vec(&serde_json::json!({
+            "jti_sha256": hex::encode(Sha256::digest(verified.jti.as_bytes())),
+            "subpoena_reference": req.subpoena_reference,
+            "requester_sub": req.requester_sub,
+            "approver_sub": verified.approver_sub,
+            "used_at_utc": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        }))
+        .map_err(|e| Status::internal(e.to_string()))?;
+        let marker_digest = hex::encode(Sha256::digest(&marker));
+        if !s3_worm::put_worm_object_if_absent(&self.s3, &self.bucket, &marker_key, marker, "application/json", &marker_digest, "Kenya-EDiscovery-DualCustody-Approval")
+            .await?
         {
-            return Err(Status::permission_denied(
-                "DUAL_CUSTODY_REQUIRED: independent 2nd approver required",
-            ));
+            return Err(Status::permission_denied("ERR_DUAL_CUSTODY_REQUIRED: approval already used"));
         }
 
         let bundle = oais_packager::build_and_persist_subpoena_bundle(
-            &self.s3,
-            &self.bucket,
-            &self.keyring,
-            &req.subpoena_reference,
-            &req.requesting_authority,
-            &req.requester_sub,
-            &req.break_glass_approver_sub,
-            &req.bates_prefix,
-            &req.complaint_refs,
+            &self.deps(),
+            oais_packager::SubpoenaRequest {
+                subpoena_reference: &req.subpoena_reference,
+                requesting_authority: &req.requesting_authority,
+                requester_sub: &req.requester_sub,
+                approver_sub: &verified.approver_sub,
+                approval_jti: &verified.jti,
+                bates_prefix: &req.bates_prefix,
+                complaint_refs: &req.complaint_refs,
+                approved_evidence_ids: verified.approved_evidence_ids.as_ref(),
+                evidence: evidence_refs(req.evidence_items),
+                ledger_appendix_json: &req.ledger_appendix_json,
+                audit_trail_appendix_json: &req.audit_trail_appendix_json,
+            },
         )
-        .await
-        .map_err(Status::internal)?;
+        .await?;
 
         Ok(Response::new(ExportSubpoenaBundleResponse {
             bundle_worm_key: bundle.bundle_worm_key,
@@ -374,80 +467,145 @@ impl SovereignVaultService for VaultServiceImpl {
         request: Request<PackageOaisArchiveRequest>,
     ) -> Result<Response<PackageOaisArchiveResponse>, Status> {
         let req = request.into_inner();
-        let (sip_key, sha256_hex, size) = oais_packager::build_and_persist_oais_sip(
-            &self.s3,
-            &self.bucket,
-            &req.complaint_id,
-            &req.acc_ref_number,
-            req.jsonld_preservation_manifest,
-            req.ledger_csv_utf8,
-            req.audit_csv_utf8,
+        let sip = oais_packager::build_and_persist_oais_sip(
+            &self.deps(),
+            &self.keyring,
+            oais_packager::SipRequest {
+                complaint_id: &req.complaint_id,
+                acc_ref_number: &req.acc_ref_number,
+                preservation_jsonld: req.jsonld_preservation_manifest,
+                ledger_csv: req.ledger_csv_utf8,
+                audit_csv: req.audit_csv_utf8,
+                evidence: evidence_refs(req.evidence_items),
+            },
         )
-        .await
-        .map_err(Status::internal)?;
-
-        let (_, pq_sig_hex) = self.keyring.sign_canonical(&format!("{sip_key}|{sha256_hex}"));
+        .await?;
         Ok(Response::new(PackageOaisArchiveResponse {
-            sip_archive_worm_key: sip_key,
-            sip_sha256_digest: sha256_hex,
-            sip_pqc_mldsa_signature: hex::decode(&pq_sig_hex).unwrap_or_default(),
-            archive_byte_size: i64::try_from(size).unwrap_or(i64::MAX),
+            sip_archive_worm_key: sip.worm_key,
+            sip_sha256_digest: sip.sha256,
+            sip_pqc_mldsa_signature: sip.mldsa65_sig,
+            archive_byte_size: i64::try_from(sip.size).unwrap_or(i64::MAX),
         }))
     }
 }
 
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        match signal(SignalKind::terminate()) {
+            Ok(mut term) => {
+                tokio::select! {
+                    _ = term.recv() => {},
+                    _ = tokio::signal::ctrl_c() => {},
+                }
+            }
+            Err(_) => {
+                let _ = tokio::signal::ctrl_c().await;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
+    info!("Shutting down ACCMIS Sovereign Vault gracefully");
+}
+
+async fn load_tls(paths: &config::TlsPaths) -> Result<ServerTlsConfig, Box<dyn std::error::Error>> {
+    let read = |p: &std::path::Path| {
+        let p = p.to_path_buf();
+        async move { tokio::fs::read(&p).await.map_err(|e| format!("mTLS material {} unreadable: {e}", p.display())) }
+    };
+    let cert = read(&paths.cert).await?;
+    let key = Zeroizing::new(read(&paths.key).await?);
+    let ca = read(&paths.client_ca).await?;
+    Ok(ServerTlsConfig::new()
+        .identity(Identity::from_pem(cert, key.as_slice()))
+        .client_ca_root(Certificate::from_pem(ca)))
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    tracing_subscriber::fmt()
-        .with_max_level(Level::INFO)
-        .json()
-        .init();
+    if std::env::args().nth(1).as_deref() == Some("--healthcheck") {
+        let addr = config::parse_listen_addr(
+            "VAULT_HEALTH_LISTEN_ADDR",
+            std::env::var("VAULT_HEALTH_LISTEN_ADDR").ok(),
+            "0.0.0.0:8080",
+        )?;
+        std::process::exit(if health::probe(addr) { 0 } else { 1 });
+    }
 
-    let s3_endpoint = std::env::var("SEAWEED_S3_ENDPOINT")
-        .or_else(|_| std::env::var("SEAWEEDFS_S3_ENDPOINT"))
-        .unwrap_or_else(|_| "http://seaweedfs:8333".to_string());
-    let bucket = std::env::var("SEAWEED_WORM_BUCKET")
-        .or_else(|_| std::env::var("SEAWEEDFS_WORM_BUCKET"))
-        .unwrap_or_else(|_| "accmis-sec106b-worm".to_string());
+    tracing_subscriber::fmt().with_max_level(Level::INFO).json().init();
+    let cfg = VaultConfig::from_env()?;
+    if cfg.mode == VaultMode::Development {
+        warn!("VAULT_MODE=development: development keys and missing TSA are tolerated; never use in production");
+    }
+
+    // aws-sdk links aws-lc-rs too; pin the process-wide rustls provider to ring (tonic tls-ring).
+    rustls::crypto::ring::default_provider()
+        .install_default()
+        .map_err(|_| std::io::Error::other("rustls crypto provider already installed"))?;
 
     let shared_cfg = aws_config::defaults(BehaviorVersion::latest())
         .region(Region::new("af-east-1"))
-        .endpoint_url(&s3_endpoint)
+        .endpoint_url(&cfg.s3_endpoint)
         .load()
         .await;
-    let s3_cfg = aws_sdk_s3::config::Builder::from(&shared_cfg)
-        .force_path_style(true)
-        .build();
-    let s3 = S3Client::from_conf(s3_cfg);
-    s3_worm::ensure_worm_bucket(&s3, &bucket).await;
+    let s3 = S3Client::from_conf(aws_sdk_s3::config::Builder::from(&shared_cfg).force_path_style(true).build());
 
-    let port: u16 = std::env::var("VAULT_GRPC_PORT")
-        .ok()
-        .and_then(|p| p.parse().ok())
-        .unwrap_or(50051);
-    let addr = SocketAddr::from(([0, 0, 0, 0], port));
+    let keyring = Arc::new(VaultKeyring::load(cfg.mode).await?);
+
+    let readiness = Arc::new(health::Readiness::default());
+    readiness.keyring.store(true, Ordering::Release);
+    readiness.tsa_required.store(cfg.mode == VaultMode::Production, Ordering::Release);
+    readiness.tsa_configured.store(cfg.tsa_url.is_some(), Ordering::Release);
+    tokio::spawn(health::storage_supervisor(s3.clone(), cfg.bucket.clone(), Arc::clone(&readiness)));
+    let health_addr = cfg.health_addr;
+    let health_state = Arc::clone(&readiness);
+    tokio::spawn(async move {
+        if let Err(e) = health::serve(health_addr, health_state).await {
+            tracing::error!(error = %e, "health listener failed");
+        }
+    });
+
+    let http = reqwest::Client::builder().timeout(Duration::from_secs(15)).build()?;
+    let oidc = cfg
+        .oidc
+        .clone()
+        .map(|o| Arc::new(dual_custody::OidcVerifier::new(o, http.clone())));
+    if oidc.is_none() {
+        warn!("KEYCLOAK_ISSUER_URL/KEYCLOAK_JWKS_URL unset: ExportSubpoenaBundle will refuse all requests");
+    }
 
     let svc = VaultServiceImpl {
         s3,
-        bucket,
-        keyring: Arc::new(VaultKeyring::from_env()),
-        doc_cache: Arc::new(DecodedDocCache::new()),
+        bucket: cfg.bucket.clone(),
+        keyring,
+        doc_cache: Arc::new(DecodedDocCache::new(cfg.tile_cache_bytes)),
+        http,
+        tsa_url: cfg.tsa_url.clone(),
+        k_floor: cfg.k_anonymity_floor,
+        oidc,
     };
 
-    info!(%addr, %s3_endpoint, "Starting ACCMIS Sovereign Rust 1.100 Vault gRPC server");
-    Server::builder()
+    let mut builder = Server::builder()
         .http2_keepalive_interval(Some(Duration::from_secs(30)))
         .http2_keepalive_timeout(Some(Duration::from_secs(10)))
-        .concurrency_limit_per_connection(64)
+        .concurrency_limit_per_connection(64);
+    match &cfg.tls {
+        Some(paths) => builder = builder.tls_config(load_tls(paths).await?)?,
+        None => warn!("VAULT_INSECURE_PLAINTEXT=1: gRPC served WITHOUT mTLS (development only)"),
+    }
+
+    info!(addr = %cfg.grpc_addr, s3_endpoint = %cfg.s3_endpoint, mtls = cfg.tls.is_some(), "Starting ACCMIS Sovereign Vault gRPC server");
+    builder
         .add_service(
             SovereignVaultServiceServer::new(svc)
-                .max_decoding_message_size(16 * 1024 * 1024)
-                .max_encoding_message_size(16 * 1024 * 1024),
+                .max_decoding_message_size(MAX_GRPC_MESSAGE_BYTES)
+                .max_encoding_message_size(MAX_GRPC_MESSAGE_BYTES),
         )
-        .serve_with_shutdown(addr, async {
-            let _ = tokio::signal::ctrl_c().await;
-            info!("Shutting down ACCMIS Sovereign Vault gracefully");
-        })
+        .serve_with_shutdown(cfg.grpc_addr, shutdown_signal())
         .await?;
     Ok(())
 }
@@ -457,78 +615,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_k_anonymity_complementary_suppression() {
-        let input = vec![
-            privacy_scrubber::CountyMetricBucket {
-                county_code: 5,
-                county_name: "Lamu".into(),
-                office_region_id: "MOMBASA_REG".into(),
-                raw_complaint_count: 2,
-                raw_recovered_kes: "120000.00".into(),
-            },
-            privacy_scrubber::CountyMetricBucket {
-                county_code: 4,
-                county_name: "Tana River".into(),
-                office_region_id: "MOMBASA_REG".into(),
-                raw_complaint_count: 6,
-                raw_recovered_kes: "450000.00".into(),
-            },
-            privacy_scrubber::CountyMetricBucket {
-                county_code: 47,
-                county_name: "Nairobi".into(),
-                office_region_id: "NAIROBI_HQ".into(),
-                raw_complaint_count: 142,
-                raw_recovered_kes: "11250000.00".into(),
-            },
-        ];
-        let (scrubbed, suppressed_count) = privacy_scrubber::scrub_county_k_anonymity(&input, 5);
-        assert_eq!(suppressed_count, 2);
-        assert!(scrubbed[0].suppressed, "Lamu (<5) must be suppressed");
-        assert!(
-            scrubbed[1].suppressed,
-            "Smallest positive neighbor must be complementarily suppressed"
-        );
-        assert!(!scrubbed[2].suppressed, "Nairobi (142) must remain visible");
-    }
-
-    #[test]
-    fn test_kenyan_pii_redaction() {
-        let raw = "Complainant 0712345678 ID 29845120 KRA A001234567Z paid advocate.";
-        let (clean, count) = privacy_scrubber::redact_kenyan_pii(raw);
-        assert_eq!(count, 3);
-        assert!(!clean.contains("0712345678"));
-        assert!(!clean.contains("29845120"));
-        assert!(!clean.contains("A001234567Z"));
-    }
-
-    #[test]
-    fn test_hybrid_pqc_cogs_roundtrip() {
-        let kr = VaultKeyring::from_env();
-        let canonical = "COGS-2026-00097|P.105/12345/20|Jane Wanjiku|ACTIVE|2026-12-03|2027-03-03";
-        let (ed_sig, pq_sig) = kr.sign_canonical(canonical);
-        assert!(cogs_signer::verify_cogs_signatures(
-            canonical,
-            &ed_sig,
-            &kr.ed_pk_hex,
-            &pq_sig,
-            &kr.pq_pk_hex
-        ));
-    }
-
-    #[test]
-    fn test_fast_dlp_tile_png_output() {
+    fn dlp_tile_embeds_canary_and_rejects_out_of_grid_tiles() {
+        let frame = image::RgbaImage::from_pixel(600, 300, image::Rgba([255, 255, 255, 255]));
         let (png, cols, rows) = dlp_watermark::render_watermarked_png_tile(
-            None,
-            512,
-            1,
-            0,
-            0,
-            "SC-OAG-042",
-            "10.24.8.19",
-            "2026-12-03T02:00:00+03:00",
+            &frame, 512, 1, 1, 0, "SC-OAG-042", "10.24.8.19", "2026-12-03T02:00:00+03:00",
         )
         .expect("png render");
-        assert_eq!((cols, rows), (1, 1));
+        assert_eq!((cols, rows), (2, 1));
         assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+        assert!(dlp_watermark::render_watermarked_png_tile(&frame, 512, 1, 2, 0, "s", "ip", "t").is_err());
     }
 }
