@@ -304,9 +304,12 @@ class GoldStandardRecorder:
                 # At-least-once redelivery: the override is already in the gold-standard log.
                 return True
 
-            start_size = 0
+            # Savepoint for rollback. It stays None until the append is about to start, so a
+            # failure in mkdir/stat/rotation can never truncate the existing log.
+            savepoint: int | None = None
             try:
                 self.path.parent.mkdir(parents=True, exist_ok=True)
+                start_size = 0
                 if self.path.exists():
                     current_size = self.path.stat().st_size
                     if current_size + len(line) > self.max_bytes:
@@ -318,6 +321,7 @@ class GoldStandardRecorder:
                         if not self._ends_with_newline():
                             line = b"\n" + line
                 fd = os.open(self.path, os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600)
+                savepoint = start_size
                 try:
                     view = memoryview(line)
                     while view:
@@ -331,13 +335,11 @@ class GoldStandardRecorder:
             except OSError as exc:  # disk full or read-only volume: surface, do not lie
                 self.last_error = f"{type(exc).__name__}:{exc.errno}"
                 # Roll back a partial append so the next attempt starts at a clean line boundary.
-                try:
-                    if start_size == 0 and not self.path.exists():
-                        pass
-                    else:
-                        os.truncate(self.path, start_size)
-                except OSError:
-                    self._tail_damaged = True
+                if savepoint is not None:
+                    try:
+                        os.truncate(self.path, savepoint)
+                    except OSError:
+                        self._tail_damaged = True
                 return False
             self._identities.add(dedupe_id)
         return True

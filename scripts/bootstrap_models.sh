@@ -24,7 +24,12 @@ WHISPER_REPO="dropbox-dash/faster-whisper-large-v3-turbo"
 
 cleanup() {
   # Only ever remove this invocation's staging directory; never touch the model cache.
-  [[ -n "${STAGING_DIR}" ]] && rm -rf "${STAGING_DIR}"
+  # An explicit if (not `[[ ]] && rm`): with an empty STAGING_DIR (--verify-only) the short-circuit
+  # would return 1, and as the EXIT trap's last status it would turn a successful audit into exit 1.
+  if [[ -n "${STAGING_DIR}" ]]; then
+    rm -rf "${STAGING_DIR}"
+  fi
+  return 0
 }
 trap cleanup EXIT
 

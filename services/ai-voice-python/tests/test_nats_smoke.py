@@ -4,10 +4,13 @@ Unit tests use hand-written mocks, which cannot catch a client API mismatch such
 ``ObjectStore.info`` versus ``ObjectStore.get_info``. This test drives the real worker handler
 against a live NATS server, including a voice job whose audio arrives through the Object Store.
 
-Run it explicitly:
+Run it against a dedicated, throwaway JetStream broker, never the compose ``nats`` service: that
+service is on an internal network the host cannot reach, and its ``ACCMIS_EVENTS`` stream already
+owns ``accmis.>``. The port is published on the host loopback interface only:
 
-    docker compose up -d nats
-    NATS_TEST_URL=nats://localhost:4222 pytest -m integration
+    docker run -d --rm --name accmis-nats-smoke -p 127.0.0.1:4222:4222 nats:2.11.1 -js
+    NATS_TEST_URL=nats://127.0.0.1:4222 pytest -m integration
+    docker stop accmis-nats-smoke
 """
 
 from __future__ import annotations
@@ -105,9 +108,30 @@ def _context(js, nc, stream: str, suffix: str):
     )
 
 
+class _ObjectStoreSpy:
+    """Forwards to the real nats-py ObjectStore and records each successful ``get_info`` call.
+
+    ``_read_object`` deliberately tolerates a failing metadata lookup (the read is capped anyway), so
+    without this spy a call to a non-existent method such as ``ObjectStore.info()`` would pass.
+    """
+
+    def __init__(self, inner: object, sizes: list[int]) -> None:
+        self._inner = inner
+        self._sizes = sizes
+
+    async def get_info(self, name: str):
+        info = await self._inner.get_info(name)
+        self._sizes.append(int(info.size))
+        return info
+
+    def __getattr__(self, name: str):
+        return getattr(self._inner, name)
+
+
 async def _round_trip(url: str) -> None:
     import nats
     from nats.js.api import ConsumerConfig, DeliverPolicy, StreamConfig
+    from nats.js.errors import NotFoundError
 
     import worker_main as worker
 
@@ -120,7 +144,19 @@ async def _round_trip(url: str) -> None:
     nc = await nats.connect(url, name=f"accmis-ai-smoke-{suffix}")
     js = nc.jetstream()
     try:
-        await js.add_stream(config=StreamConfig(name=stream, subjects=["accmis.>"]))
+        # The worker's subjects are fixed constants, so a second stream cannot capture them while
+        # ACCMIS_EVENTS (or any other stream) already does. Fail with a clear instruction instead
+        # of an opaque "subjects overlap" API error.
+        for subject in (VOICE_SUBJECT, COMPLETED_SUBJECT):
+            try:
+                owner = await js.find_stream_name_by_subject(subject)
+            except NotFoundError:
+                continue
+            pytest.fail(
+                f"stream {owner!r} already captures {subject}; run this test against a dedicated "
+                "broker (see the module docstring)"
+            )
+        await js.add_stream(config=StreamConfig(name=stream, subjects=[VOICE_SUBJECT, COMPLETED_SUBJECT]))
         store = await js.create_object_store(bucket, ttl=60)
         await store.put(f"{job_id}/audio.opus", audio)
 
@@ -138,6 +174,17 @@ async def _round_trip(url: str) -> None:
         )
 
         ctx = _context(js, nc, stream, suffix)
+        info_sizes: list[int] = []
+        real_object_store = js.object_store
+
+        async def spied_object_store(name: str):
+            return _ObjectStoreSpy(await real_object_store(name), info_sizes)
+
+        ctx.js = SimpleNamespace(
+            publish=js.publish,
+            object_store=spied_object_store,
+            create_object_store=js.create_object_store,
+        )
         job = {
             "kind": KIND_VOICE,
             "job_id": job_id,
@@ -158,10 +205,14 @@ async def _round_trip(url: str) -> None:
         [msg] = await voice_sub.fetch(1, timeout=10)
         await asyncio.wait_for(worker._handle_job(ctx, msg, KIND_VOICE), timeout=20)
 
+        # The live client's metadata lookup must have succeeded with the real object size.
+        assert info_sizes == [len(audio)]
+
         [completed] = await completion_sub.fetch(1, timeout=10)
         envelope = json.loads(completed.data)
         assert envelope["status"] == "COMPLETED"
         assert envelope["job_id"] == job_id
+        assert envelope["completion_id"] == f"ai-voice-{job_id}"
         assert envelope["embedding_model_id"] == BGE_M3_MODEL_ID
         await completed.ack()
     finally:

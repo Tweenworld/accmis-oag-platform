@@ -8,7 +8,16 @@ Inbound (stream ACCMIS_EVENTS):
   accmis.ai.override_recorded     see active_learning.parse_override_event
 
 Outbound:
-  accmis.intake.ai_completed      {"schema", "kind", "status": "COMPLETED"|"FAILED", "job_id", ...}
+  accmis.intake.ai_completed      {"schema", "completion_id", "kind", "status": "COMPLETED"|"FAILED",
+                                   "job_id", ...}
+
+  Delivery is AT-LEAST-ONCE. Each job has exactly one ``completion_id``
+  (``ai-<kind>-<job_id>``), shared by its COMPLETED and FAILED envelopes and used as the
+  ``Nats-Msg-Id``. JetStream only deduplicates inside the stream's duplicate window (2 minutes by
+  default). A result republished from the worker's local outbox after a longer NATS outage, or a
+  job redelivered after that window, can therefore arrive twice. The consumer (core-go) MUST apply
+  the first terminal envelope per ``completion_id`` and ignore any later one, for example with a
+  UNIQUE constraint on ``completion_id``.
 
   A COMPLETED voice job returns ``readback_wav_base64`` when the Piper read-back fits the inline
   budget. Above it, the WAV is written to ``READBACK_BUCKET`` and returned as
@@ -273,6 +282,11 @@ def best_effort_ids(data: bytes) -> tuple[str | None, str | None]:
     return ok(job.get("job_id")), ok(job.get("helpform_id"))
 
 
+def completion_id(kind: str, job_id: str) -> str:
+    """The one terminal identity per job (envelope field and ``Nats-Msg-Id``)."""
+    return f"ai-{kind.lower()}-{job_id}"
+
+
 def completion_envelope(
     kind: str,
     job_id: str,
@@ -284,6 +298,7 @@ def completion_envelope(
     """Single source of truth for the outbound envelope shape."""
     envelope: dict[str, Any] = {
         "schema": SCHEMA,
+        "completion_id": completion_id(kind, job_id),
         "kind": kind,
         "status": status,
         "job_id": job_id,

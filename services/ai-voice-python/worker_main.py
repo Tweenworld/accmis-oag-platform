@@ -4,8 +4,10 @@ Runtime contract
 ----------------
 * Consumes ``accmis.intake.voice_submitted``, ``accmis.intake.ocr_requested`` and
   ``accmis.ai.override_recorded`` from the shared ``ACCMIS_EVENTS`` stream.
-* Publishes exactly one ``accmis.intake.ai_completed`` per job, *after* the completion is stored,
-  with a deterministic ``Nats-Msg-Id`` so a crash between publish and ACK cannot duplicate work.
+* Publishes ``accmis.intake.ai_completed`` for each job before ACKing it, or spools the result to
+  a durable local outbox first. Delivery is at-least-once: every envelope carries the job's single
+  ``completion_id`` (also the ``Nats-Msg-Id``), and core-go applies the first terminal result per
+  ``completion_id`` (see ``contracts``). JetStream deduplication only covers its duplicate window.
 * Holds no database, S3, or Temporal credentials. Large media travels through the JetStream
   Object Store and is SHA-256 verified against the s.106B seal before inference.
 
@@ -18,11 +20,20 @@ worker stops consuming until the weights appear, and ``/readyz`` reports 503.
 
 Upgrade / replay policy
 -----------------------
-Consumers intentionally start at ``DeliverPolicy.NEW`` and never replay submissions retained from
-before the cutover: the durable name carries ``AI_DURABLE_GENERATION`` (default ``1``), so a new
-generation creates a fresh consumer and the old one is left untouched. Bump the generation in the
-deployment environment when changing the contract; operators drain the old generation before
-removing it. A message already delivered under the previous generation is not re-processed.
+Consumers start at ``DeliverPolicy.NEW`` and never replay submissions retained from before they
+were created. A normal restart keeps the same durables, so it resumes exactly where it stopped.
+The durable names carry ``AI_DURABLE_GENERATION`` (default ``1``; ``[A-Za-z0-9_-]{1,32}``), and
+bumping it creates fresh consumers. Because a NEW consumer cannot see messages published before
+it was bound, a generation cutover pauses intake so that no submission lands while no consumer is
+bound:
+
+1. Pause the producers: core-go stops publishing ``voice_submitted`` / ``ocr_requested`` and
+   holds new intake in its own queue.
+2. Wait until every old-generation durable reports ``num_pending == 0`` and
+   ``num_ack_pending == 0`` (``nats consumer info``), then stop the old worker.
+3. Start the worker with the new generation and wait for ``/readyz`` to return 200, which
+   happens only once every new durable is bound.
+4. Resume the producers, then delete the old-generation durables.
 """
 
 from __future__ import annotations
@@ -39,6 +50,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import signal
 import threading
 from collections.abc import Callable
@@ -76,6 +88,7 @@ from contracts import (
     Payload,
     best_effort_ids,
     completion_envelope,
+    completion_id,
     failed_completion,
     parse_ocr_job,
     parse_voice_job,
@@ -145,6 +158,17 @@ def _env_bool(name: str, default: bool) -> bool:
     return raw in {"1", "true", "yes", "on"}
 
 
+_GENERATION_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
+
+
+def _durable_generation(raw: str) -> str:
+    """Validate, never rewrite: a rewritten value (``a.b`` -> ``a_b``) could reuse another durable."""
+    value = raw.strip()
+    if not _GENERATION_RE.fullmatch(value):
+        raise ValueError("AI_DURABLE_GENERATION must match [A-Za-z0-9_-]{1,32}")
+    return value
+
+
 @dataclass(frozen=True, slots=True)
 class WorkerSettings:
     nats_url: str
@@ -200,7 +224,7 @@ class WorkerSettings:
             gold_standard_path=gold_standard_path,
             gold_standard_enabled=_env_bool("AI_GOLD_STANDARD_ENABLED", True),
             ensure_stream=_env_bool("AI_ENSURE_STREAM", True),
-            durable_generation=os.getenv("AI_DURABLE_GENERATION", "1").strip() or "1",
+            durable_generation=_durable_generation(os.getenv("AI_DURABLE_GENERATION", "1")),
             outbox_dir=Path(os.getenv("AI_OUTBOX_DIR", str(gold_standard_path.parent / "outbox"))),
         )
 
@@ -210,6 +234,8 @@ class HealthState:
     nats_connected: bool = False
     engines_ready: bool = False
     consumer_active: bool = False
+    # Durables bound at startup; the watchdog keeps consumer_active false while any is missing.
+    durables: tuple[str, ...] = ()
     loaded_engines: tuple[str, ...] = ()
     last_error: str | None = None
     overrides_recorded: int = 0
@@ -352,13 +378,37 @@ async def _sleep_or_stop(stop: asyncio.Event, seconds: float) -> None:
         await asyncio.wait_for(stop.wait(), timeout=seconds)
 
 
+def _fsync_dir(path: Path) -> None:
+    """Persist directory entries (a rename or a new subdirectory) across power loss.
+
+    POSIX only: Windows cannot open a directory for fsync, and the worker runs on Linux.
+    """
+    if os.name == "nt":
+        return
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _write_all(fd: int, data: bytes) -> None:
+    view = memoryview(data)
+    while view:
+        written = os.write(fd, view)
+        if written <= 0:
+            raise OSError("short write")
+        view = view[written:]
+
+
 @dataclass
 class CompletionOutbox:
     """Durable local outbox for terminal results that could not be published to NATS.
 
-    The worker never acknowledges a job until its result is either in the stream or fsynced here.
-    A background loop republishes with the same ``Nats-Msg-Id``, so core-go still sees exactly one
-    terminal outcome per job even after a NATS outage or a process restart.
+    The worker never acknowledges a job until its result is either in the stream or durably stored
+    here (file contents, rename and directory entries all fsynced). A background loop republishes
+    with the same ``completion_id``. Delivery is at-least-once: after an outage longer than the
+    JetStream duplicate window, core-go deduplicates on ``completion_id``.
     """
 
     directory: Path
@@ -374,17 +424,29 @@ class CompletionOutbox:
             separators=(",", ":"),
         ).encode("utf-8")
         try:
+            # Remember which directories this call creates, so their entries are synced too.
+            created: list[Path] = []
+            probe = self.directory
+            while not probe.exists():
+                created.append(probe)
+                probe = probe.parent
             self.directory.mkdir(parents=True, exist_ok=True)
+
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             try:
-                os.write(fd, payload)
+                _write_all(fd, payload)
                 os.fsync(fd)
             finally:
                 os.close(fd)
             os.replace(tmp, path)
+            _fsync_dir(self.directory)
+            for directory in created:
+                _fsync_dir(directory.parent)
             return True
         except OSError as exc:
             self.last_error = f"{type(exc).__name__}:{exc.errno}"
+            with suppress(OSError):
+                tmp.unlink()
             return False
 
     def pending(self) -> list[Path]:
@@ -417,7 +479,8 @@ async def _connect_with_retry(
     stop: asyncio.Event,
     state: HealthState,
 ) -> Any:
-    def _mark_down(*_args: Any) -> None:
+    async def _mark_down() -> None:
+        # nats-py rejects non-coroutine callbacks (InvalidCallbackTypeError) before connecting.
         # Invalidate readiness the instant the socket closes; the watchdog re-enables it only
         # after a bounded JetStream round-trip succeeds. Consumer setup state is kept so a
         # reconnect does not have to re-run pull_subscribe; consumers are not usable while the
@@ -453,19 +516,42 @@ async def _connection_watchdog(
 
     A connected socket whose JetStream API calls fail (server restarting, account revoked) is not
     a usable dependency, so it reports ``nats_connected: false`` until the bounded check succeeds.
+    Once consumers are bound, every durable must still exist (an operator or a stream reset can
+    delete one); ``consumer_active`` stays false until it is restored. ``/healthz`` is unaffected.
     """
     while not stop.is_set():
-        connected = bool(nc.is_connected)
-        if connected:
-            try:
-                await asyncio.wait_for(js.stream_info(stream), timeout=2.0)
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                connected = False
-                state.last_error = "ERR_JETSTREAM_UNREACHABLE"
-        state.nats_connected = connected
+        await _probe_once(state, nc, js, stream)
         await _sleep_or_stop(stop, 2.0)
+
+
+async def _probe_once(state: HealthState, nc: Any, js: Any, stream: str) -> None:
+    connected = bool(nc.is_connected)
+    consumers_ok = True
+    durables = state.durables
+    if connected:
+        try:
+            await asyncio.wait_for(js.stream_info(stream), timeout=2.0)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            connected = False
+            state.last_error = "ERR_JETSTREAM_UNREACHABLE"
+        else:
+            for durable in durables:
+                try:
+                    await asyncio.wait_for(js.consumer_info(stream, durable), timeout=2.0)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    consumers_ok = False
+                    state.last_error = "ERR_JETSTREAM_CONSUMER_MISSING"
+                    break
+    # Re-read the live connection state and write it with no await in between: a disconnect
+    # callback that ran during the probes must not be overwritten by a stale success.
+    connected = connected and bool(nc.is_connected)
+    state.nats_connected = connected
+    if durables:
+        state.consumer_active = connected and consumers_ok
 
 
 async def _ensure_stream(js: Any, name: str) -> None:
@@ -753,7 +839,7 @@ async def _publish(ctx: WorkerContext, envelope: dict[str, Any], dedupe_id: str)
 
 def _completion_id(kind: str, job_id: str) -> str:
     """One terminal identity per job, shared by the COMPLETED and FAILED publish."""
-    return f"ai-{kind.lower()}-{job_id}"
+    return completion_id(kind, job_id)
 
 
 async def _reject(
@@ -798,13 +884,19 @@ async def _flush_outbox(ctx: WorkerContext, stop: asyncio.Event) -> None:
     while not stop.is_set():
         for path in await asyncio.to_thread(ctx.outbox.pending):
             try:
-                payload = json.loads(path.read_text(encoding="utf-8"))
+                raw = await asyncio.to_thread(path.read_bytes)
+            except OSError as exc:
+                # An I/O error says nothing about the entry itself: keep it and retry next tick.
+                log.warning("outbox entry %s not readable yet (%s)", path.name, type(exc).__name__)
+                continue
+            try:
+                payload = json.loads(raw)
                 dedupe_id = payload["dedupe_id"]
                 envelope = payload["envelope"]
                 if not isinstance(dedupe_id, str) or not isinstance(envelope, dict):
                     raise ValueError("invalid outbox entry")
-            except (OSError, ValueError, KeyError, TypeError):
-                log.error("discarding unreadable outbox entry %s", path.name)
+            except (ValueError, KeyError, TypeError):
+                log.error("discarding invalid outbox entry %s", path.name)
                 await asyncio.to_thread(ctx.outbox.discard, path)
                 continue
             try:
@@ -974,11 +1066,11 @@ async def _consume(
 
 
 def _durable_name(settings: WorkerSettings, name: str) -> str:
-    """Namespaced durable, scoped to the configured contract generation (no replay on upgrade)."""
-    generation = "".join(
-        ch if ch.isascii() and (ch.isalnum() or ch in "-_") else "_"
-        for ch in settings.durable_generation
-    )[:32] or "1"
+    """Namespaced durable, scoped to the configured contract generation (no replay on upgrade).
+
+    The generation is validated (never rewritten) so two values can never share a durable.
+    """
+    generation = _durable_generation(settings.durable_generation)
     return f"{settings.durable_prefix}-{name.lower()}-g{generation}"
 
 
@@ -1078,6 +1170,8 @@ async def run() -> int:
             subscriptions.append(sub)
             tasks.append(asyncio.create_task(_consume(context, sub, handler_fn, stop)))
 
+        # From here on the watchdog verifies these durables still exist on every probe.
+        state.durables = tuple(_durable_name(settings, spec[0]) for spec in specs)
         state.consumer_active = True
         log.info("consuming %s", ", ".join(spec[1] for spec in specs))
         await stop.wait()

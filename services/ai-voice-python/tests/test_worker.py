@@ -190,6 +190,8 @@ class HandlerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(envelope["ai_suggested_soppec"], "WITHHOLDING_FUNDS")
         self.assertTrue(envelope["readback_available"])
         self.assertEqual(kwargs["headers"]["Nats-Msg-Id"], "ai-voice-job-001")
+        # At-least-once contract: the envelope carries the same identity as the Nats-Msg-Id.
+        self.assertEqual(envelope["completion_id"], "ai-voice-job-001")
         msg.ack.assert_awaited_once()
         msg.nak.assert_not_awaited()
         msg.term.assert_not_awaited()
@@ -492,3 +494,148 @@ class ReadinessTests(unittest.TestCase):
         self.assertTrue(body["nats_connected"])
         self.assertTrue(body["engines_ready"])
         self.assertTrue(body["consumer_active"])
+
+
+class DurableGenerationTests(unittest.TestCase):
+    def test_invalid_generation_is_rejected_not_rewritten(self) -> None:
+        for raw in ("a.b", "", "x" * 33, "g 1", "\u00e9"):
+            with self.assertRaises(ValueError):
+                worker._durable_generation(raw)
+
+    def test_generation_bump_produces_a_new_durable(self) -> None:
+        first = worker._durable_name(_settings(durable_generation="1"), "VOICE")
+        second = worker._durable_name(_settings(durable_generation="2"), "VOICE")
+        self.assertEqual(first, "test-worker-voice-g1")
+        self.assertNotEqual(first, second)
+
+    def test_from_env_refuses_an_invalid_generation(self) -> None:
+        with patch.dict("os.environ", {"AI_DURABLE_GENERATION": "a.b"}), self.assertRaises(ValueError):
+            worker.WorkerSettings.from_env()
+
+
+class CompletionOutboxTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.directory = Path(self._tmp.name) / "nested" / "outbox"
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_partial_writes_are_completed(self) -> None:
+        real_write = worker.os.write
+
+        def three_bytes_at_a_time(fd: int, data) -> int:
+            return real_write(fd, bytes(data[:3]))
+
+        outbox = worker.CompletionOutbox(self.directory)
+        envelope = {"status": "COMPLETED", "job_id": "job-9", "pad": "x" * 100}
+        with patch.object(worker.os, "write", three_bytes_at_a_time):
+            self.assertTrue(outbox.store(envelope, "ai-voice-job-9"))
+
+        [entry] = outbox.pending()
+        self.assertEqual(json.loads(entry.read_bytes())["envelope"], envelope)
+
+    def test_zero_byte_write_fails_the_store_and_leaves_no_entry(self) -> None:
+        outbox = worker.CompletionOutbox(self.directory)
+        with patch.object(worker.os, "write", lambda fd, data: 0):
+            self.assertFalse(outbox.store({"job_id": "job-9"}, "ai-voice-job-9"))
+        self.assertEqual(outbox.pending(), [])
+        self.assertEqual(list(self.directory.glob("*.tmp")), [])
+
+    def test_directory_entries_are_synced_after_rename(self) -> None:
+        synced: list[Path] = []
+        outbox = worker.CompletionOutbox(self.directory)
+        with patch.object(worker, "_fsync_dir", lambda path: synced.append(Path(path))):
+            self.assertTrue(outbox.store({"job_id": "job-9"}, "ai-voice-job-9"))
+        # The outbox itself (for the rename) plus the parent of every directory it created.
+        self.assertEqual(synced[0], self.directory)
+        self.assertIn(self.directory.parent, synced)
+        self.assertIn(self.directory.parent.parent, synced)
+
+
+class OutboxFlushTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.outbox = worker.CompletionOutbox(Path(self._tmp.name))
+
+    async def asyncTearDown(self) -> None:
+        self._tmp.cleanup()
+
+    async def _flush_once(self, ctx) -> None:
+        stop = asyncio.Event()
+
+        async def stop_after_first_pass(*_args) -> None:
+            stop.set()
+
+        with patch.object(worker, "_sleep_or_stop", stop_after_first_pass):
+            await worker._flush_outbox(ctx, stop)
+
+    async def test_read_errors_keep_the_entry_for_retry(self) -> None:
+        self.assertTrue(self.outbox.store({"job_id": "job-9"}, "ai-voice-job-9"))
+        ctx = _context(outbox=self.outbox)
+        with patch.object(Path, "read_bytes", side_effect=PermissionError(13, "denied")):
+            await self._flush_once(ctx)
+        self.assertEqual(len(self.outbox.pending()), 1)
+        ctx.js.publish.assert_not_awaited()
+
+    async def test_invalid_entries_are_discarded(self) -> None:
+        bad = Path(self._tmp.name) / "bad.json"
+        bad.write_bytes(b"{not json")
+        ctx = _context(outbox=self.outbox)
+        await self._flush_once(ctx)
+        self.assertFalse(bad.exists())
+
+    async def test_published_entries_are_removed(self) -> None:
+        self.assertTrue(self.outbox.store({"job_id": "job-9"}, "ai-voice-job-9"))
+        ctx = _context(outbox=self.outbox)
+        await self._flush_once(ctx)
+        self.assertEqual(self.outbox.pending(), [])
+        self.assertEqual(ctx.js.publish.call_args.kwargs["headers"]["Nats-Msg-Id"], "ai-voice-job-9")
+
+
+class ConnectionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_connection_callbacks_are_coroutines(self) -> None:
+        seen: dict[str, object] = {}
+
+        async def connect(url, **kwargs):
+            # nats-py raises InvalidCallbackTypeError for any non-coroutine callback.
+            for key in ("disconnected_cb", "closed_cb"):
+                self.assertTrue(asyncio.iscoroutinefunction(kwargs[key]), key)
+            seen.update(kwargs)
+            return SimpleNamespace(is_connected=True)
+
+        state = worker.HealthState(nats_connected=True)
+        nc = await worker._connect_with_retry(SimpleNamespace(connect=connect), _settings(), asyncio.Event(), state)
+        self.assertIsNotNone(nc)
+        await seen["disconnected_cb"]()
+        self.assertFalse(state.nats_connected)
+
+    async def test_missing_consumer_keeps_readiness_false(self) -> None:
+        state = worker.HealthState(nats_connected=True, engines_ready=True, consumer_active=True)
+        state.durables = ("test-worker-voice-g1",)
+        js = SimpleNamespace(
+            stream_info=AsyncMock(),
+            consumer_info=AsyncMock(side_effect=RuntimeError("consumer not found")),
+        )
+        await worker._probe_once(state, SimpleNamespace(is_connected=True), js, "ACCMIS_EVENTS")
+        self.assertTrue(state.nats_connected)
+        self.assertFalse(state.consumer_active)
+        self.assertEqual(state.snapshot()["status"], "degraded")
+
+        js.consumer_info = AsyncMock()
+        await worker._probe_once(state, SimpleNamespace(is_connected=True), js, "ACCMIS_EVENTS")
+        self.assertTrue(state.consumer_active)
+        self.assertEqual(state.snapshot()["status"], "ok")
+
+    async def test_disconnect_during_probe_is_not_overwritten(self) -> None:
+        state = worker.HealthState(nats_connected=True)
+        nc = SimpleNamespace(is_connected=True)
+
+        async def stream_info(stream):
+            # The connection drops while the (successful) probe is in flight.
+            nc.is_connected = False
+            state.nats_connected = False
+
+        js = SimpleNamespace(stream_info=stream_info, consumer_info=AsyncMock())
+        await worker._probe_once(state, nc, js, "ACCMIS_EVENTS")
+        self.assertFalse(state.nats_connected)

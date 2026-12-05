@@ -78,6 +78,11 @@ def test_glossary_ignores_non_ascii_case_folds() -> None:
     assert normalize_kenyan_lexemes("\u017fhamba yangu") == "\u017fhamba yangu"
 
 
+def test_glossary_keeps_unicode_word_boundaries() -> None:
+    # "doh" is a glossary key; it must not be glossed inside the longer Unicode word "Dohány".
+    assert normalize_kenyan_lexemes("Doh\u00e1ny ilikuwa DOH") == "Doh\u00e1ny ilikuwa DOH (money)"
+
+
 def test_pdf_editor_in_a_later_revision_is_flagged() -> None:
     from ocr_forensics import _pdf_forensics
 
@@ -314,6 +319,22 @@ def test_override_recorder_rolls_back_a_partial_append(tmp_path, monkeypatch) ->
     assert path.stat().st_size == 0
     assert recorder.record(record) is True
     assert len(path.read_text(encoding="utf-8").splitlines()) == 1
+
+
+def test_failed_rotation_never_truncates_the_existing_log(tmp_path, monkeypatch) -> None:
+    path = tmp_path / "overrides.jsonl"
+    existing = b'{"identity":"old","final_code":"WITHHOLDING_FUNDS"}\n'
+    path.write_bytes(existing)
+    recorder = GoldStandardRecorder(path, max_bytes=len(existing) + 1)
+    record = parse_override_event(json.dumps({"job_id": "job-83", "final_code": "WITHHOLDING_FUNDS"}).encode())
+
+    def refuse_rotation(src, dst) -> None:
+        raise OSError(30, "read-only file system")
+
+    monkeypatch.setattr(active_learning.os, "replace", refuse_rotation)
+
+    assert recorder.record(record) is False
+    assert path.read_bytes() == existing
 
 
 def test_override_recorder_isolates_a_torn_trailing_line(tmp_path) -> None:
