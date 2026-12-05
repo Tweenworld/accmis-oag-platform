@@ -174,6 +174,15 @@ async def _round_trip(url: str) -> None:
         )
 
         ctx = _context(js, nc, stream, suffix)
+        ctx.state.durables = ((f"smoke-complete-{suffix}", VOICE_SUBJECT),)
+        await worker._probe_once(ctx.state, nc, js, stream)
+        assert not ctx.state.ready()
+        assert ctx.state.nats_connected
+
+        ctx.state.durables = ((f"smoke-voice-{suffix}", VOICE_SUBJECT),)
+        await worker._probe_once(ctx.state, nc, js, stream)
+        assert ctx.state.ready()
+
         info_sizes: list[int] = []
         real_object_store = js.object_store
 
@@ -215,6 +224,9 @@ async def _round_trip(url: str) -> None:
         assert envelope["completion_id"] == f"ai-voice-{job_id}"
         assert envelope["embedding_model_id"] == BGE_M3_MODEL_ID
         await completed.ack()
+        await js.delete_consumer(stream, f"smoke-voice-{suffix}")
+        await worker._probe_once(ctx.state, nc, js, stream)
+        assert not ctx.state.ready()
     finally:
         with suppress(Exception):
             await js.delete_object_store(bucket)

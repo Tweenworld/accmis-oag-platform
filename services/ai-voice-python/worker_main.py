@@ -27,12 +27,15 @@ bumping it creates fresh consumers. Because a NEW consumer cannot see messages p
 it was bound, a generation cutover pauses intake so that no submission lands while no consumer is
 bound:
 
-1. Pause the producers: core-go stops publishing ``voice_submitted`` / ``ocr_requested`` and
-   holds new intake in its own queue.
+1. Pause the producers: core-go stops publishing ``accmis.intake.voice_submitted``,
+   ``accmis.intake.ocr_requested`` and ``accmis.ai.override_recorded``. Hold new intake in the
+   existing queue and defer override publication until step 4.
 2. Wait until every old-generation durable reports ``num_pending == 0`` and
    ``num_ack_pending == 0`` (``nats consumer info``), then stop the old worker.
 3. Start the worker with the new generation and wait for ``/readyz`` to return 200, which
-   happens only once every new durable is bound.
+   requires binding every new durable and verifying its subject. Readiness reflects a sampled
+   watchdog check and may lag a durable deletion by one watchdog cycle (the poll interval plus
+   probe time). Keep the new durables in place throughout the cutover.
 4. Resume the producers, then delete the old-generation durables.
 """
 
@@ -52,6 +55,7 @@ import logging
 import os
 import re
 import signal
+import tempfile
 import threading
 from collections.abc import Callable
 from contextlib import suppress
@@ -93,6 +97,7 @@ from contracts import (
     parse_ocr_job,
     parse_voice_job,
 )
+from durable_files import fsync_directory
 from inference_pool import (
     configure_inference_pool,
     run_bounded_inference,
@@ -234,8 +239,9 @@ class HealthState:
     nats_connected: bool = False
     engines_ready: bool = False
     consumer_active: bool = False
-    # Durables bound at startup; the watchdog keeps consumer_active false while any is missing.
-    durables: tuple[str, ...] = ()
+    # Pairs of bound durable names and their expected subjects.
+    durables: tuple[tuple[str, str], ...] = ()
+    connection_generation: int = 0
     loaded_engines: tuple[str, ...] = ()
     last_error: str | None = None
     overrides_recorded: int = 0
@@ -378,20 +384,6 @@ async def _sleep_or_stop(stop: asyncio.Event, seconds: float) -> None:
         await asyncio.wait_for(stop.wait(), timeout=seconds)
 
 
-def _fsync_dir(path: Path) -> None:
-    """Persist directory entries (a rename or a new subdirectory) across power loss.
-
-    POSIX only: Windows cannot open a directory for fsync, and the worker runs on Linux.
-    """
-    if os.name == "nt":
-        return
-    fd = os.open(path, os.O_RDONLY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-
-
 def _write_all(fd: int, data: bytes) -> None:
     view = memoryview(data)
     while view:
@@ -417,36 +409,33 @@ class CompletionOutbox:
     def store(self, envelope: dict[str, Any], dedupe_id: str) -> bool:
         name = hashlib.sha256(dedupe_id.encode("utf-8")).hexdigest() + ".json"
         path = self.directory / name
-        tmp = path.with_suffix(".tmp")
+        tmp: str | None = None
         payload = json.dumps(
             {"dedupe_id": dedupe_id, "envelope": envelope},
             ensure_ascii=False,
             separators=(",", ":"),
         ).encode("utf-8")
         try:
-            # Remember which directories this call creates, so their entries are synced too.
-            created: list[Path] = []
-            probe = self.directory
-            while not probe.exists():
-                created.append(probe)
-                probe = probe.parent
             self.directory.mkdir(parents=True, exist_ok=True)
 
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            fd, tmp = tempfile.mkstemp(suffix=".tmp", dir=self.directory)
             try:
                 _write_all(fd, payload)
                 os.fsync(fd)
             finally:
                 os.close(fd)
             os.replace(tmp, path)
-            _fsync_dir(self.directory)
-            for directory in created:
-                _fsync_dir(directory.parent)
+            tmp = None
+            fsync_directory(self.directory)
+            # An existing directory may have survived a failed sync in another attempt.
+            for parent in self.directory.resolve().parents:
+                fsync_directory(parent)
             return True
         except OSError as exc:
             self.last_error = f"{type(exc).__name__}:{exc.errno}"
-            with suppress(OSError):
-                tmp.unlink()
+            if tmp is not None:
+                with suppress(OSError):
+                    os.unlink(tmp)
             return False
 
     def pending(self) -> list[Path]:
@@ -486,6 +475,7 @@ async def _connect_with_retry(
         # reconnect does not have to re-run pull_subscribe; consumers are not usable while the
         # connection is down, and nats_connected=false already fails readiness.
         state.nats_connected = False
+        state.connection_generation += 1
 
     delay = 1.0
     while not stop.is_set():
@@ -525,6 +515,7 @@ async def _connection_watchdog(
 
 
 async def _probe_once(state: HealthState, nc: Any, js: Any, stream: str) -> None:
+    generation = state.connection_generation
     connected = bool(nc.is_connected)
     consumers_ok = True
     durables = state.durables
@@ -537,18 +528,21 @@ async def _probe_once(state: HealthState, nc: Any, js: Any, stream: str) -> None
             connected = False
             state.last_error = "ERR_JETSTREAM_UNREACHABLE"
         else:
-            for durable in durables:
+            for durable, subject in durables:
                 try:
-                    await asyncio.wait_for(js.consumer_info(stream, durable), timeout=2.0)
+                    info = await asyncio.wait_for(js.consumer_info(stream, durable), timeout=2.0)
                 except asyncio.CancelledError:
                     raise
                 except Exception:
                     consumers_ok = False
                     state.last_error = "ERR_JETSTREAM_CONSUMER_MISSING"
                     break
-    # Re-read the live connection state and write it with no await in between: a disconnect
-    # callback that ran during the probes must not be overwritten by a stale success.
-    connected = connected and bool(nc.is_connected)
+                if info.config.filter_subject != subject:
+                    consumers_ok = False
+                    state.last_error = "ERR_JETSTREAM_CONSUMER_FILTER_MISMATCH"
+                    break
+    # A disconnect followed by a reconnect can leave the socket connected with stale probe results.
+    connected = connected and bool(nc.is_connected) and generation == state.connection_generation
     state.nats_connected = connected
     if durables:
         state.consumer_active = connected and consumers_ok
@@ -1170,9 +1164,8 @@ async def run() -> int:
             subscriptions.append(sub)
             tasks.append(asyncio.create_task(_consume(context, sub, handler_fn, stop)))
 
-        # From here on the watchdog verifies these durables still exist on every probe.
-        state.durables = tuple(_durable_name(settings, spec[0]) for spec in specs)
-        state.consumer_active = True
+        # The watchdog sets readiness after checking every bound durable and its subject.
+        state.durables = tuple((_durable_name(settings, name), subject) for name, subject, _ in specs)
         log.info("consuming %s", ", ".join(spec[1] for spec in specs))
         await stop.wait()
         return 0

@@ -5,7 +5,9 @@ import base64
 import hashlib
 import json
 import tempfile
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,6 +19,7 @@ from contracts import (
     KIND_OCR,
     KIND_VOICE,
     READBACK_BUCKET,
+    VOICE_SUBJECT,
     InvalidMedia,
 )
 from ocr_forensics import ReceiptForensicsResult
@@ -545,12 +548,56 @@ class CompletionOutboxTests(unittest.TestCase):
     def test_directory_entries_are_synced_after_rename(self) -> None:
         synced: list[Path] = []
         outbox = worker.CompletionOutbox(self.directory)
-        with patch.object(worker, "_fsync_dir", lambda path: synced.append(Path(path))):
+        with patch.object(worker, "fsync_directory", lambda path: synced.append(Path(path))):
             self.assertTrue(outbox.store({"job_id": "job-9"}, "ai-voice-job-9"))
         # The outbox itself (for the rename) plus the parent of every directory it created.
         self.assertEqual(synced[0], self.directory)
         self.assertIn(self.directory.parent, synced)
         self.assertIn(self.directory.parent.parent, synced)
+
+    def test_existing_directory_still_requires_ancestor_sync_after_a_failure(self) -> None:
+        outbox = worker.CompletionOutbox(self.directory)
+        blocked_parent = self.directory.parent.parent
+        real_sync = worker.fsync_directory
+
+        def fsync_dir(path):
+            if path == blocked_parent:
+                raise OSError(5, "sync failed")
+            real_sync(path)
+
+        with patch.object(worker, "fsync_directory", fsync_dir):
+            for _ in range(2):
+                self.assertFalse(outbox.store({"job_id": "job-9"}, "ai-voice-job-9"))
+                self.assertTrue(self.directory.is_dir())
+        self.assertTrue(outbox.store({"job_id": "job-9"}, "ai-voice-job-9"))
+
+    def test_failed_concurrent_store_cannot_corrupt_the_other_attempt(self) -> None:
+        outbox = worker.CompletionOutbox(self.directory)
+        first_started = threading.Event()
+        second_finished = threading.Event()
+        real_write_all = worker._write_all
+
+        def write_all(fd, payload):
+            if json.loads(payload)["envelope"]["attempt"] == "first":
+                first_started.set()
+                if not second_finished.wait(timeout=5):
+                    raise TimeoutError("second store did not finish")
+                real_write_all(fd, payload)
+                raise OSError(5, "write failed")
+            real_write_all(fd, payload)
+
+        with patch.object(worker, "_write_all", write_all), ThreadPoolExecutor(max_workers=1) as pool:
+            first = pool.submit(outbox.store, {"attempt": "first"}, "same-completion")
+            try:
+                self.assertTrue(first_started.wait(timeout=5))
+                self.assertTrue(outbox.store({"attempt": "second"}, "same-completion"))
+            finally:
+                second_finished.set()
+            self.assertFalse(first.result(timeout=5))
+
+        [entry] = outbox.pending()
+        self.assertEqual(json.loads(entry.read_bytes())["envelope"], {"attempt": "second"})
+        self.assertEqual(list(self.directory.glob("*.tmp")), [])
 
 
 class OutboxFlushTests(unittest.IsolatedAsyncioTestCase):
@@ -598,21 +645,23 @@ class ConnectionTests(unittest.IsolatedAsyncioTestCase):
         seen: dict[str, object] = {}
 
         async def connect(url, **kwargs):
-            # nats-py raises InvalidCallbackTypeError for any non-coroutine callback.
-            for key in ("disconnected_cb", "closed_cb"):
-                self.assertTrue(asyncio.iscoroutinefunction(kwargs[key]), key)
             seen.update(kwargs)
             return SimpleNamespace(is_connected=True)
 
         state = worker.HealthState(nats_connected=True)
-        nc = await worker._connect_with_retry(SimpleNamespace(connect=connect), _settings(), asyncio.Event(), state)
+        nc = await asyncio.wait_for(
+            worker._connect_with_retry(SimpleNamespace(connect=connect), _settings(), asyncio.Event(), state),
+            timeout=1,
+        )
         self.assertIsNotNone(nc)
+        for key in ("disconnected_cb", "closed_cb"):
+            self.assertTrue(asyncio.iscoroutinefunction(seen[key]), key)
         await seen["disconnected_cb"]()
         self.assertFalse(state.nats_connected)
 
-    async def test_missing_consumer_keeps_readiness_false(self) -> None:
+    async def test_durable_must_exist_with_the_expected_subject(self) -> None:
         state = worker.HealthState(nats_connected=True, engines_ready=True, consumer_active=True)
-        state.durables = ("test-worker-voice-g1",)
+        state.durables = (("test-worker-voice-g1", VOICE_SUBJECT),)
         js = SimpleNamespace(
             stream_info=AsyncMock(),
             consumer_info=AsyncMock(side_effect=RuntimeError("consumer not found")),
@@ -622,7 +671,15 @@ class ConnectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(state.consumer_active)
         self.assertEqual(state.snapshot()["status"], "degraded")
 
-        js.consumer_info = AsyncMock()
+        js.consumer_info = AsyncMock(
+            return_value=SimpleNamespace(config=SimpleNamespace(filter_subject=worker.OCR_SUBJECT))
+        )
+        await worker._probe_once(state, SimpleNamespace(is_connected=True), js, "ACCMIS_EVENTS")
+        self.assertTrue(state.nats_connected)
+        self.assertFalse(state.consumer_active)
+        self.assertFalse(state.ready())
+
+        js.consumer_info.return_value.config.filter_subject = VOICE_SUBJECT
         await worker._probe_once(state, SimpleNamespace(is_connected=True), js, "ACCMIS_EVENTS")
         self.assertTrue(state.consumer_active)
         self.assertEqual(state.snapshot()["status"], "ok")
@@ -639,3 +696,33 @@ class ConnectionTests(unittest.IsolatedAsyncioTestCase):
         js = SimpleNamespace(stream_info=stream_info, consumer_info=AsyncMock())
         await worker._probe_once(state, nc, js, "ACCMIS_EVENTS")
         self.assertFalse(state.nats_connected)
+
+    async def test_reconnect_during_consumer_probe_requires_a_fresh_probe(self) -> None:
+        callbacks = {}
+
+        async def connect(url, **kwargs):
+            callbacks.update(kwargs)
+            return SimpleNamespace(is_connected=True)
+
+        state = worker.HealthState(nats_connected=True, engines_ready=True, consumer_active=True)
+        state.durables = (("test-worker-voice-g1", VOICE_SUBJECT),)
+        nc = await asyncio.wait_for(
+            worker._connect_with_retry(SimpleNamespace(connect=connect), _settings(), asyncio.Event(), state),
+            timeout=1,
+        )
+        info = SimpleNamespace(config=SimpleNamespace(filter_subject=VOICE_SUBJECT))
+
+        async def consumer_info(stream, durable):
+            nc.is_connected = False
+            await callbacks["disconnected_cb"]()
+            nc.is_connected = True
+            return info
+
+        js = SimpleNamespace(stream_info=AsyncMock(), consumer_info=consumer_info)
+        await worker._probe_once(state, nc, js, "ACCMIS_EVENTS")
+        self.assertFalse(state.consumer_active)
+        self.assertFalse(state.ready())
+
+        js.consumer_info = AsyncMock(return_value=info)
+        await worker._probe_once(state, nc, js, "ACCMIS_EVENTS")
+        self.assertTrue(state.ready())

@@ -337,6 +337,34 @@ def test_failed_rotation_never_truncates_the_existing_log(tmp_path, monkeypatch)
     assert path.read_bytes() == existing
 
 
+@pytest.mark.parametrize("rotate", [False, True])
+def test_override_recorder_retries_failed_directory_sync(tmp_path, monkeypatch, rotate) -> None:
+    path = tmp_path / "overrides.jsonl"
+    existing = b'{"identity":"old","final_code":"WITHHOLDING_FUNDS"}\n'
+    if rotate:
+        path.write_bytes(existing)
+    recorder = GoldStandardRecorder(path, max_bytes=len(existing) + 1)
+    record = parse_override_event(json.dumps({"job_id": "job-84", "final_code": "WITHHOLDING_FUNDS"}).encode())
+
+    def refuse_parent_sync(directory) -> None:
+        if directory == tmp_path:
+            assert path.exists()
+            if rotate:
+                assert path.with_suffix(".jsonl.1").read_bytes() == existing
+            raise OSError(5, "sync failed")
+
+    with monkeypatch.context() as failure:
+        failure.setattr(active_learning, "fsync_directory", refuse_parent_sync)
+        assert recorder.record(record) is False
+        assert recorder.record(record) is False
+
+    assert recorder.record(record) is True
+    assert recorder.record(record) is True
+    assert len(path.read_bytes().splitlines()) == 1
+    if rotate:
+        assert path.with_suffix(".jsonl.1").read_bytes() == existing
+
+
 def test_override_recorder_isolates_a_torn_trailing_line(tmp_path) -> None:
     path = tmp_path / "overrides.jsonl"
     path.write_bytes(b'{"identity":"old","final_code":"WITHHOLDING_FUNDS"}\n{"identity":')

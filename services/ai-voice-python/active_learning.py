@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final
 
+from durable_files import fsync_directory
 from soppec_classifier import CANONICAL_SOPPEC_CODES, SYSTEM_ONLY_CODES
 
 REVIEW_CONFIDENCE_CUTOFF: Final[float] = 0.78
@@ -312,7 +313,7 @@ class GoldStandardRecorder:
                 start_size = 0
                 if self.path.exists():
                     current_size = self.path.stat().st_size
-                    if current_size + len(line) > self.max_bytes:
+                    if current_size and current_size + len(line) > self.max_bytes:
                         os.replace(self.path, self._rotated_path())
                     else:
                         # A torn tail from an older version may lack a trailing newline; start on
@@ -321,8 +322,12 @@ class GoldStandardRecorder:
                         if not self._ends_with_newline():
                             line = b"\n" + line
                 fd = os.open(self.path, os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600)
-                savepoint = start_size
                 try:
+                    # Sync the entries before appending. Retry even for an existing file: an
+                    # earlier attempt may have created or rotated it before failing to sync.
+                    for parent in self.path.resolve().parents:
+                        fsync_directory(parent)
+                    savepoint = start_size
                     view = memoryview(line)
                     while view:
                         written = os.write(fd, view)

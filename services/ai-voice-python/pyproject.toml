@@ -31,6 +31,7 @@ py-modules = [
     "active_learning",
     "airgap",
     "contracts",
+    "durable_files",
     "inference_pool",
     "ocr_forensics",
     "semantic_embedder",
