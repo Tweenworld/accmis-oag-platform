@@ -44,15 +44,16 @@ testpaths = ["tests"]
 pythonpath = ["."]
 addopts = "-q"
 filterwarnings = ["error::ResourceWarning"]
+markers = ["integration: requires a live NATS server via NATS_TEST_URL"]
 
 [tool.ruff]
 target-version = "py312"
 line-length = 120
-extend-exclude = ["tests"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B", "SIM", "ASYNC", "RUF"]
 ignore = ["E501"]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/*" = ["S101"]
+# airgap.enforce() must run before any runtime import (AGENTS invariant 5).
+"worker_main.py" = ["E402"]

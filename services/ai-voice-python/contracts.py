@@ -62,6 +62,9 @@ MAX_INLINE_MEDIA_BYTES: Final[int] = 700_000
 # envelope (1024-dim vector, transcript, candidates) still fits beneath the NATS payload ceiling.
 READBACK_BUCKET: Final[str] = "accmis-ai-readback"
 MAX_INLINE_READBACK_BYTES: Final[int] = 512 * 1024
+# Read-back confirmation clips are disposable: 24h covers the clerk/citizen confirmation window
+# without keeping a second copy of any voice recording beyond it.
+READBACK_TTL_SECONDS: Final[int] = 24 * 60 * 60
 
 _ID_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 _BUCKET_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -152,7 +155,9 @@ def _load_object(data: bytes) -> dict[str, Any]:
         raise InvalidJob("ERR_ENVELOPE_TOO_LARGE")
     try:
         job = json.loads(data)
-    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
+    except (ValueError, RecursionError) as exc:
+        # ValueError covers JSONDecodeError, UnicodeDecodeError and CPython's integer-string
+        # limit (a 5,000-digit integer in an ignored field raises plain ValueError).
         raise InvalidJob("ERR_INVALID_ENVELOPE") from exc
     if not isinstance(job, dict):
         raise InvalidJob("ERR_INVALID_ENVELOPE")

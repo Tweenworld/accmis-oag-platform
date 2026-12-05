@@ -10,6 +10,7 @@ core-go is expected to persist only vectors whose ``embedding_model_id`` is ``BA
 from __future__ import annotations
 
 import hashlib
+import itertools
 import math
 import threading
 from dataclasses import dataclass
@@ -46,7 +47,7 @@ def hashed_projection(text: str) -> list[float]:
     """Deterministic signed feature-hashing of unigrams + bigrams (development/CI only)."""
     vec = [0.0] * BGE_M3_DIM
     tokens = text.lower().split()
-    for token in tokens + [f"{a}_{b}" for a, b in zip(tokens, tokens[1:])]:
+    for token in tokens + [f"{a}_{b}" for a, b in itertools.pairwise(tokens)]:
         digest = hashlib.blake2b(token.encode("utf-8"), digest_size=8).digest()
         vec[int.from_bytes(digest[:4], "little") % BGE_M3_DIM] += 1.0 if digest[4] & 1 == 0 else -1.0
     return _l2_normalize(vec)
@@ -88,7 +89,7 @@ class SemanticEmbedder:
                     device="cpu",
                     local_files_only=True,
                 )
-            except Exception as exc:  # noqa: BLE001 - missing weights must never reach the network
+            except Exception as exc:
                 raise ModelUnavailable("ERR_EMBEDDING_MODEL_UNAVAILABLE") from exc
 
     def _require_model_or_fallback(self) -> None:

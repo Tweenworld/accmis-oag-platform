@@ -4,6 +4,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -18,10 +19,10 @@ from contracts import (
     READBACK_BUCKET,
     InvalidMedia,
 )
+from ocr_forensics import ReceiptForensicsResult
 from semantic_embedder import BGE_M3_DIM, BGE_M3_MODEL_ID, Embedding
 from soppec_classifier import SoppecSuggestion
 from stt_tts_pipeline import TranscriptionResult
-from ocr_forensics import ReceiptForensicsResult
 
 
 def _settings(**overrides):
@@ -41,6 +42,8 @@ def _settings(**overrides):
         "gold_standard_path": Path("/tmp/overrides.jsonl"),
         "gold_standard_enabled": False,
         "ensure_stream": False,
+        "durable_generation": "1",
+        "outbox_dir": Path(tempfile.gettempdir()) / "accmis-ai-worker-tests-outbox",
     }
     defaults.update(overrides)
     return worker.WorkerSettings(**defaults)
@@ -81,7 +84,15 @@ def _suggestion() -> SoppecSuggestion:
     )
 
 
-def _context(*, transcribe=None, inspect=None, embed=None, suggest=None, publish=None, recorder=None):
+def _outbox(store=None):
+    return SimpleNamespace(
+        store=store or (lambda envelope, dedupe_id: True),
+        pending=lambda: [],
+        discard=lambda path: None,
+    )
+
+
+def _context(*, transcribe=None, inspect=None, embed=None, suggest=None, publish=None, recorder=None, outbox=None):
     voice = SimpleNamespace(
         transcribe=transcribe or (lambda audio, language: _transcription()),
         model_id="faster-whisper/test/int8",
@@ -108,9 +119,10 @@ def _context(*, transcribe=None, inspect=None, embed=None, suggest=None, publish
         js=js,
         nc=SimpleNamespace(is_connected=True),
         registry=registry,
-        recorder=recorder or SimpleNamespace(record=lambda record: True, last_error=None),
-        state=worker.HealthState(nats_connected=True, engines_ready=True),
+        recorder=recorder or SimpleNamespace(record=lambda record, identity=None: True, last_error=None),
+        state=worker.HealthState(nats_connected=True, engines_ready=True, consumer_active=True),
         slots=asyncio.Semaphore(2),
+        outbox=outbox or _outbox(),
     )
 
 
@@ -150,10 +162,22 @@ def _ocr_job(**overrides) -> bytes:
 
 class HandlerTests(unittest.IsolatedAsyncioTestCase):
     async def test_voice_job_publishes_before_ack(self) -> None:
-        ctx = _context()
+        release = asyncio.Event()
+        published = asyncio.Event()
+
+        async def blocked_publish(*args, **kwargs) -> None:
+            published.set()
+            await release.wait()
+
+        ctx = _context(publish=blocked_publish)
         msg = _msg(_voice_job())
 
-        await worker._handle_job(ctx, msg, KIND_VOICE)
+        task = asyncio.create_task(worker._handle_job(ctx, msg, KIND_VOICE))
+        await asyncio.wait_for(published.wait(), timeout=2)
+        # ACK must not be settled while the terminal publish is still in flight.
+        msg.ack.assert_not_awaited()
+        release.set()
+        await asyncio.wait_for(task, timeout=2)
 
         args, kwargs = ctx.js.publish.call_args
         envelope = json.loads(args[1])
@@ -230,8 +254,28 @@ class HandlerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(envelope["error_code"], "ERR_RETRY_EXHAUSTED")
         msg.term.assert_awaited_once()
 
-    async def test_publish_failure_never_acknowledges(self) -> None:
-        ctx = _context(publish=RuntimeError("nats is gone"))
+    async def test_publish_failure_spools_then_acknowledges(self) -> None:
+        stored: list[tuple[dict, str]] = []
+
+        def store(envelope: dict, dedupe_id: str) -> bool:
+            stored.append((envelope, dedupe_id))
+            return True
+
+        ctx = _context(publish=RuntimeError("nats is gone"), outbox=_outbox(store=store))
+        msg = _msg(_voice_job())
+
+        await worker._handle_job(ctx, msg, KIND_VOICE)
+
+        self.assertEqual(stored[0][1], "ai-voice-job-001")
+        self.assertEqual(stored[0][0]["status"], "COMPLETED")
+        msg.ack.assert_awaited_once()
+        msg.nak.assert_not_awaited()
+
+    async def test_publish_and_outbox_failure_never_acknowledges(self) -> None:
+        ctx = _context(
+            publish=RuntimeError("nats is gone"),
+            outbox=_outbox(store=lambda envelope, dedupe_id: False),
+        )
         msg = _msg(_voice_job())
 
         await worker._handle_job(ctx, msg, KIND_VOICE)
@@ -241,9 +285,8 @@ class HandlerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_oversized_completion_is_never_published(self) -> None:
         ctx = _context()
-        with patch.object(worker, "MAX_ENVELOPE_BYTES", 10):
-            with self.assertRaises(worker.EnvelopeTooLarge):
-                await worker._publish(ctx, {"job": "x" * 64}, "dedupe")
+        with patch.object(worker, "MAX_ENVELOPE_BYTES", 10), self.assertRaises(worker.EnvelopeTooLarge):
+            await worker._publish(ctx, {"job": "x" * 64}, "dedupe")
         ctx.js.publish.assert_not_awaited()
 
     async def test_oversized_completion_reports_a_failed_envelope(self) -> None:
@@ -280,7 +323,7 @@ class HandlerTests(unittest.IsolatedAsyncioTestCase):
     async def test_object_ref_with_matching_digest_is_processed(self) -> None:
         payload = b"sealed-audio-bytes"
         store = SimpleNamespace(
-            info=AsyncMock(return_value=SimpleNamespace(size=len(payload))),
+            get_info=AsyncMock(return_value=SimpleNamespace(size=len(payload))),
             get=AsyncMock(return_value=SimpleNamespace(data=payload)),
         )
         seen: list[bytes] = []
@@ -353,7 +396,7 @@ class HandlerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_object_ref_digest_mismatch_is_terminal(self) -> None:
         store = SimpleNamespace(
-            info=AsyncMock(return_value=SimpleNamespace(size=5)),
+            get_info=AsyncMock(return_value=SimpleNamespace(size=5)),
             get=AsyncMock(return_value=SimpleNamespace(data=b"audio")),
         )
         ctx = _context()
@@ -377,9 +420,11 @@ class HandlerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_override_event_is_recorded_and_acknowledged(self) -> None:
         recorded: list[object] = []
+        identities: list[str | None] = []
 
-        def record(entry: object) -> bool:
+        def record(entry: object, identity: str | None = None) -> bool:
             recorded.append(entry)
+            identities.append(identity)
             return True
 
         ctx = _context(recorder=SimpleNamespace(record=record, last_error=None))
@@ -396,6 +441,8 @@ class HandlerTests(unittest.IsolatedAsyncioTestCase):
         await worker._handle_override(ctx, msg)
 
         self.assertEqual(len(recorded), 1)
+        self.assertIsNotNone(identities[0])
+        self.assertEqual(len(identities[0]), 64)
         self.assertEqual(ctx.state.overrides_recorded, 1)
         msg.ack.assert_awaited_once()
 
@@ -410,11 +457,22 @@ class HandlerTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ReadinessTests(unittest.TestCase):
-    def test_readyz_requires_nats_and_engines(self) -> None:
+    def test_readyz_requires_nats_engines_and_active_consumers(self) -> None:
         state = worker.HealthState()
         self.assertFalse(state.ready())
         state.nats_connected = True
         self.assertFalse(state.ready())
         state.engines_ready = True
+        self.assertFalse(state.ready())
+        state.consumer_active = True
         self.assertTrue(state.ready())
         self.assertEqual(state.snapshot()["status"], "ok")
+        self.assertEqual(state.snapshot()["consumer_active"], True)
+
+    def test_snapshot_uses_one_sample_for_status_and_fields(self) -> None:
+        state = worker.HealthState(nats_connected=True, engines_ready=True, consumer_active=True)
+        body = state.snapshot()
+        self.assertEqual(body["status"], "ok")
+        self.assertTrue(body["nats_connected"])
+        self.assertTrue(body["engines_ready"])
+        self.assertTrue(body["consumer_active"])

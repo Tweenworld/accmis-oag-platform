@@ -147,7 +147,7 @@ class OcrEngine:
     def load(self) -> None:
         try:
             from paddleocr import PaddleOCR
-        except Exception as exc:  # noqa: BLE001 - OCR is optional; voice must keep working
+        except Exception as exc:
             raise ModelUnavailable("ERR_OCR_ENGINE_UNAVAILABLE") from exc
 
         kwargs: dict[str, Any] = {
@@ -167,7 +167,7 @@ class OcrEngine:
                 kwargs["cls_model_dir"] = str(cls)
         try:
             self._ocr = PaddleOCR(**kwargs)
-        except Exception as exc:  # noqa: BLE001 - fail readiness, never download at runtime
+        except Exception as exc:
             raise ModelUnavailable("ERR_OCR_ENGINE_UNAVAILABLE") from exc
 
     def read(self, rgb_array: Any) -> tuple[list[str], list[float]]:

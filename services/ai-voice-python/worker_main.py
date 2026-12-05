@@ -15,6 +15,14 @@ Permanent contract/media errors publish a FAILED completion and are terminated. 
 failures are NAKed with exponential backoff, up to ``AI_MAX_DELIVER`` attempts, then reported as
 ``ERR_RETRY_EXHAUSTED``. A missing model is a readiness failure, never a silent downgrade: the
 worker stops consuming until the weights appear, and ``/readyz`` reports 503.
+
+Upgrade / replay policy
+-----------------------
+Consumers intentionally start at ``DeliverPolicy.NEW`` and never replay submissions retained from
+before the cutover: the durable name carries ``AI_DURABLE_GENERATION`` (default ``1``), so a new
+generation creates a fresh consumer and the old one is left untouched. Bump the generation in the
+deployment environment when changing the contract; operators drain the old generation before
+removing it. A message already delivered under the previous generation is not re-processed.
 """
 
 from __future__ import annotations
@@ -33,12 +41,14 @@ import logging
 import os
 import signal
 import threading
+from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Callable, Final
+from typing import Any, Final
 
 from active_learning import (
     GoldStandardRecorder,
@@ -53,9 +63,10 @@ from contracts import (
     MAX_ENVELOPE_BYTES,
     MAX_IMAGE_BYTES,
     MAX_INLINE_READBACK_BYTES,
-    OVERRIDE_SUBJECT,
     OCR_SUBJECT,
+    OVERRIDE_SUBJECT,
     READBACK_BUCKET,
+    READBACK_TTL_SECONDS,
     VOICE_SUBJECT,
     BlobRef,
     EnvelopeTooLarge,
@@ -75,7 +86,7 @@ from inference_pool import (
     shutdown_inference_pool,
 )
 from ocr_forensics import OcrEngine, ReceiptForensicsResult
-from semantic_embedder import BGE_M3_MODEL_ID, SemanticEmbedder, UNAVAILABLE_MODEL_ID
+from semantic_embedder import BGE_M3_MODEL_ID, UNAVAILABLE_MODEL_ID, SemanticEmbedder
 from soppec_classifier import SoppecClassifier, SoppecSuggestion
 from stt_tts_pipeline import (
     TranscriptionResult,
@@ -85,6 +96,7 @@ from stt_tts_pipeline import (
 )
 
 SERVICE_NAME: Final[str] = "accmis-ai-voice-python"
+OUTBOX_FLUSH_SECONDS: Final[float] = 10.0
 log = logging.getLogger("accmis.ai")
 
 
@@ -93,7 +105,7 @@ class _JsonFormatter(logging.Formatter):
 
     def format(self, record: logging.LogRecord) -> str:
         payload: dict[str, Any] = {
-            "ts": datetime.now(timezone.utc).isoformat(),
+            "ts": datetime.now(timezone.utc).isoformat(),  # noqa: UP017 - host test runtime is Python 3.10
             "level": record.levelname,
             "service": SERVICE_NAME,
             "msg": record.getMessage(),
@@ -150,9 +162,11 @@ class WorkerSettings:
     gold_standard_path: Path
     gold_standard_enabled: bool
     ensure_stream: bool
+    durable_generation: str
+    outbox_dir: Path
 
     @classmethod
-    def from_env(cls) -> "WorkerSettings":
+    def from_env(cls) -> WorkerSettings:
         strict = _env_bool("AI_STRICT_MODELS", True)
         required_default = "voice,embedder" if strict else "voice"
         required = frozenset(
@@ -164,6 +178,12 @@ class WorkerSettings:
         if unknown:
             raise ValueError(f"AI_REQUIRED_ENGINES has unknown entries: {sorted(unknown)}")
         models_dir = Path(os.getenv("MODEL_CACHE_DIR", "/models"))
+        gold_standard_path = Path(
+            os.getenv(
+                "AI_GOLD_STANDARD_PATH",
+                str(models_dir / "active-learning" / "overrides.jsonl"),
+            )
+        )
         return cls(
             nats_url=os.getenv("NATS_URL", "nats://nats:4222"),
             health_port=_env_int("AI_HEALTH_PORT", _env_int("HEALTH_PORT", 8090)),
@@ -177,14 +197,11 @@ class WorkerSettings:
             required_engines=required,
             model_retry_seconds=_env_int("AI_MODEL_RETRY_SECONDS", 60),
             shutdown_grace_seconds=_env_int("AI_SHUTDOWN_GRACE_SECONDS", 30),
-            gold_standard_path=Path(
-                os.getenv(
-                    "AI_GOLD_STANDARD_PATH",
-                    str(models_dir / "active-learning" / "overrides.jsonl"),
-                )
-            ),
+            gold_standard_path=gold_standard_path,
             gold_standard_enabled=_env_bool("AI_GOLD_STANDARD_ENABLED", True),
             ensure_stream=_env_bool("AI_ENSURE_STREAM", True),
+            durable_generation=os.getenv("AI_DURABLE_GENERATION", "1").strip() or "1",
+            outbox_dir=Path(os.getenv("AI_OUTBOX_DIR", str(gold_standard_path.parent / "outbox"))),
         )
 
 
@@ -198,16 +215,22 @@ class HealthState:
     overrides_recorded: int = 0
 
     def ready(self) -> bool:
-        return self.nats_connected and self.engines_ready
+        return self.nats_connected and self.engines_ready and self.consumer_active
 
     def snapshot(self) -> dict[str, Any]:
+        # Read each field once, then derive the status from the same samples, so one response can
+        # never report 200 with "degraded" (or 503 with "ok") while the watchdog updates state.
+        nats_connected = self.nats_connected
+        engines_ready = self.engines_ready
+        consumer_active = self.consumer_active
+        ready = nats_connected and engines_ready and consumer_active
         return {
             "service": SERVICE_NAME,
-            "status": "ok" if self.ready() else "degraded",
+            "status": "ok" if ready else "degraded",
             "offline": True,
-            "nats_connected": self.nats_connected,
-            "engines_ready": self.engines_ready,
-            "consumer_active": self.consumer_active,
+            "nats_connected": nats_connected,
+            "engines_ready": engines_ready,
+            "consumer_active": consumer_active,
             "loaded_engines": list(self.loaded_engines),
             "last_error": self.last_error,
             "overrides_recorded": self.overrides_recorded,
@@ -216,12 +239,12 @@ class HealthState:
 
 def _make_health_handler(state: HealthState) -> type[BaseHTTPRequestHandler]:
     class HealthHandler(BaseHTTPRequestHandler):
-        def do_GET(self) -> None:  # noqa: N802
+        def do_GET(self) -> None:
             if self.path == "/healthz":
                 status, body = 200, {"status": "ok", "service": SERVICE_NAME, "offline": True}
             elif self.path == "/readyz":
-                ok = state.ready()
-                status, body = (200 if ok else 503), state.snapshot()
+                body = state.snapshot()
+                status = 200 if body["status"] == "ok" else 503
             else:
                 status, body = 404, {"status": "not_found"}
             payload = json.dumps(body, separators=(",", ":")).encode("utf-8")
@@ -232,7 +255,7 @@ def _make_health_handler(state: HealthState) -> type[BaseHTTPRequestHandler]:
             self.end_headers()
             self.wfile.write(payload)
 
-        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+        def log_message(self, format: str, *args: object) -> None:
             return
 
     return HealthHandler
@@ -259,7 +282,7 @@ class EngineRegistry:
     last_error: str | None = None
 
     @classmethod
-    def build(cls, settings: WorkerSettings) -> "EngineRegistry":
+    def build(cls, settings: WorkerSettings) -> EngineRegistry:
         voice = VoiceEngine(VoiceSettings(models_dir=settings.models_dir))
         ocr = OcrEngine(settings.models_dir)
         embedder = SemanticEmbedder(settings.models_dir, allow_fallback=not settings.strict_models)
@@ -292,7 +315,7 @@ class EngineRegistry:
                 try:
                     loader()
                     loaded[name] = True
-                except Exception as exc:  # noqa: BLE001 - readiness reports the reason, not a traceback
+                except Exception as exc:
                     loaded[name] = False
                     errors.append(f"{name}:{type(exc).__name__}:{getattr(exc, 'code', '')}".rstrip(":"))
 
@@ -330,6 +353,52 @@ async def _sleep_or_stop(stop: asyncio.Event, seconds: float) -> None:
 
 
 @dataclass
+class CompletionOutbox:
+    """Durable local outbox for terminal results that could not be published to NATS.
+
+    The worker never acknowledges a job until its result is either in the stream or fsynced here.
+    A background loop republishes with the same ``Nats-Msg-Id``, so core-go still sees exactly one
+    terminal outcome per job even after a NATS outage or a process restart.
+    """
+
+    directory: Path
+    last_error: str | None = None
+
+    def store(self, envelope: dict[str, Any], dedupe_id: str) -> bool:
+        name = hashlib.sha256(dedupe_id.encode("utf-8")).hexdigest() + ".json"
+        path = self.directory / name
+        tmp = path.with_suffix(".tmp")
+        payload = json.dumps(
+            {"dedupe_id": dedupe_id, "envelope": envelope},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        try:
+            self.directory.mkdir(parents=True, exist_ok=True)
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            try:
+                os.write(fd, payload)
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            os.replace(tmp, path)
+            return True
+        except OSError as exc:
+            self.last_error = f"{type(exc).__name__}:{exc.errno}"
+            return False
+
+    def pending(self) -> list[Path]:
+        try:
+            return sorted(path for path in self.directory.glob("*.json") if path.is_file())
+        except OSError:
+            return []
+
+    def discard(self, path: Path) -> None:
+        with suppress(OSError):
+            path.unlink()
+
+
+@dataclass
 class WorkerContext:
     settings: WorkerSettings
     js: Any
@@ -338,10 +407,23 @@ class WorkerContext:
     recorder: GoldStandardRecorder
     state: HealthState
     slots: asyncio.Semaphore
+    outbox: CompletionOutbox
     tasks: set[asyncio.Task[Any]] = field(default_factory=set)
 
 
-async def _connect_with_retry(nats_module: Any, settings: WorkerSettings, stop: asyncio.Event) -> Any:
+async def _connect_with_retry(
+    nats_module: Any,
+    settings: WorkerSettings,
+    stop: asyncio.Event,
+    state: HealthState,
+) -> Any:
+    def _mark_down(*_args: Any) -> None:
+        # Invalidate readiness the instant the socket closes; the watchdog re-enables it only
+        # after a bounded JetStream round-trip succeeds. Consumer setup state is kept so a
+        # reconnect does not have to re-run pull_subscribe; consumers are not usable while the
+        # connection is down, and nats_connected=false already fails readiness.
+        state.nats_connected = False
+
     delay = 1.0
     while not stop.is_set():
         try:
@@ -350,17 +432,39 @@ async def _connect_with_retry(nats_module: Any, settings: WorkerSettings, stop: 
                 name=SERVICE_NAME,
                 max_reconnect_attempts=-1,
                 reconnect_time_wait=2,
+                disconnected_cb=_mark_down,
+                closed_cb=_mark_down,
             )
-        except Exception as exc:  # noqa: BLE001 - readiness/backoff, not a crash loop
+        except Exception as exc:
             log.error("NATS connect failed (%s); retrying in %.0fs", type(exc).__name__, delay)
             await _sleep_or_stop(stop, delay)
             delay = min(30.0, delay * 2)
     return None
 
 
-async def _connection_watchdog(state: HealthState, nc: Any, stop: asyncio.Event) -> None:
+async def _connection_watchdog(
+    state: HealthState,
+    nc: Any,
+    js: Any,
+    stream: str,
+    stop: asyncio.Event,
+) -> None:
+    """Keep readiness tied to a real JetStream round-trip, not just an open TCP socket.
+
+    A connected socket whose JetStream API calls fail (server restarting, account revoked) is not
+    a usable dependency, so it reports ``nats_connected: false`` until the bounded check succeeds.
+    """
     while not stop.is_set():
-        state.nats_connected = bool(nc.is_connected)
+        connected = bool(nc.is_connected)
+        if connected:
+            try:
+                await asyncio.wait_for(js.stream_info(stream), timeout=2.0)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                connected = False
+                state.last_error = "ERR_JETSTREAM_UNREACHABLE"
+        state.nats_connected = connected
         await _sleep_or_stop(stop, 2.0)
 
 
@@ -389,41 +493,60 @@ async def _ensure_stream(js: Any, name: str) -> None:
             raise ModelUnavailable("ERR_STREAM_UNAVAILABLE") from exc
 
 
-async def _object_bytes(value: Any) -> bytes:
+async def _object_bytes(value: Any, max_bytes: int, stem: str) -> bytes:
+    """Materialise an object payload while enforcing the byte cap during buffering.
+
+    A metadata check alone is racy: the object can be replaced between ``get_info`` and ``get``.
+    The cap is therefore re-applied to every chunk as it is collected, before the digest check.
+    """
+
+    def check(total: int) -> None:
+        if total > max_bytes:
+            raise InvalidMedia(f"ERR_{stem}_TOO_LARGE")
+
     data = getattr(value, "data", value)
     if isinstance(data, (bytes, bytearray, memoryview)):
+        check(len(data))
         return bytes(data)
     if hasattr(data, "__aiter__"):
         chunks: list[bytes] = []
+        total = 0
         async for chunk in data:
             if not isinstance(chunk, (bytes, bytearray, memoryview)):
                 raise InvalidMedia("ERR_INVALID_OBJECT_STREAM")
-            chunks.append(bytes(chunk))
+            part = bytes(chunk)
+            total += len(part)
+            check(total)
+            chunks.append(part)
         return b"".join(chunks)
     if isinstance(data, (list, tuple)):
-        return b"".join(bytes(chunk) for chunk in data)
+        chunks = []
+        total = 0
+        for chunk in data:
+            part = bytes(chunk)
+            total += len(part)
+            check(total)
+            chunks.append(part)
+        return b"".join(chunks)
     raise InvalidMedia("ERR_INVALID_OBJECT_STREAM")
 
 
 async def _read_object(ctx: WorkerContext, ref: BlobRef, max_bytes: int, stem: str) -> bytes:
     store = await ctx.js.object_store(ref.bucket)
     try:
-        info = await store.info(ref.name)
+        info = await store.get_info(ref.name)
         size = int(getattr(info, "size", 0) or 0)
         if size > max_bytes:
             raise InvalidMedia(f"ERR_{stem}_TOO_LARGE")
     except InvalidMedia:
         raise
     except Exception:
-        # Older nats-py builds may not expose info(); the download is still size-checked below.
         pass
 
     obj = await store.get(ref.name)
-    data = await _object_bytes(obj)
+    data = await _object_bytes(obj, max_bytes, stem)
     if not data:
         raise InvalidMedia(f"ERR_EMPTY_{stem}")
-    if len(data) > max_bytes:
-        raise InvalidMedia(f"ERR_{stem}_TOO_LARGE")
     if not hmac.compare_digest(hashlib.sha256(data).hexdigest(), ref.sha256):
         raise InvalidMedia("ERR_EVIDENCE_DIGEST_MISMATCH")
     return data
@@ -556,13 +679,15 @@ async def _readback_fields(
         # (max_bytes / replicas / TTL) is never overwritten by a routine read-back upload.
         try:
             store = await ctx.js.object_store(READBACK_BUCKET)
-        except Exception:  # noqa: BLE001 - BucketNotFoundError and friends
+        except Exception:
             create = getattr(ctx.js, "create_object_store", None)
             if create is None:
                 raise
-            store = await create(READBACK_BUCKET)
+            # 24h lifecycle: covers the citizen/clerk confirmation window without retaining a
+            # second copy of the voice recording. An existing bucket keeps its operator tuning.
+            store = await create(READBACK_BUCKET, ttl=READBACK_TTL_SECONDS)
         await store.put(ref["name"], wav)
-    except Exception as exc:  # noqa: BLE001 - degrade honestly rather than wedge the job
+    except Exception as exc:
         log.error("read-back upload failed (%s)", type(exc).__name__)
         return {
             "readback_available": False,
@@ -622,6 +747,11 @@ async def _publish(ctx: WorkerContext, envelope: dict[str, Any], dedupe_id: str)
     await ctx.js.publish(COMPLETED_SUBJECT, payload, headers={"Nats-Msg-Id": dedupe_id})
 
 
+def _completion_id(kind: str, job_id: str) -> str:
+    """One terminal identity per job, shared by the COMPLETED and FAILED publish."""
+    return f"ai-{kind.lower()}-{job_id}"
+
+
 async def _reject(
     ctx: WorkerContext,
     msg: Any,
@@ -643,18 +773,54 @@ async def _reject(
             attempts=attempts,
         )
         try:
-            await _publish(ctx, envelope, f"ai-failed-{kind.lower()}-{job_id}")
-        except Exception as exc:  # noqa: BLE001 - report failure is itself retryable
-            log.error("failed-completion publish failed (%s)", type(exc).__name__)
-            await _nak(msg, 5.0)
+            await _publish(ctx, envelope, _completion_id(kind, job_id))
+        except EnvelopeTooLarge:
+            # A FAILED envelope is tiny; reaching here means the stream ceiling is misconfigured.
+            log.error("failed-completion envelope exceeds the stream ceiling for job %s", job_id)
+            await msg.term()
             return
+        except Exception as exc:
+            log.error("failed-completion publish failed (%s)", type(exc).__name__)
+            stored = await asyncio.to_thread(ctx.outbox.store, envelope, _completion_id(kind, job_id))
+            if not stored:
+                await _nak(msg, 5.0)
+                return
+            log.warning("failed completion spooled locally for job %s", job_id)
     await msg.term()
+
+
+async def _flush_outbox(ctx: WorkerContext, stop: asyncio.Event) -> None:
+    """Republish spooled terminal results, keeping files until NATS confirms the publish."""
+    while not stop.is_set():
+        for path in await asyncio.to_thread(ctx.outbox.pending):
+            try:
+                payload = json.loads(path.read_text(encoding="utf-8"))
+                dedupe_id = payload["dedupe_id"]
+                envelope = payload["envelope"]
+                if not isinstance(dedupe_id, str) or not isinstance(envelope, dict):
+                    raise ValueError("invalid outbox entry")
+            except (OSError, ValueError, KeyError, TypeError):
+                log.error("discarding unreadable outbox entry %s", path.name)
+                await asyncio.to_thread(ctx.outbox.discard, path)
+                continue
+            try:
+                await _publish(ctx, envelope, dedupe_id)
+            except EnvelopeTooLarge as exc:
+                # The stored payload can never fit the stream; retrying would spin forever.
+                log.error("discarding oversized outbox entry %s (%s)", path.name, exc.code)
+                await asyncio.to_thread(ctx.outbox.discard, path)
+                continue
+            except Exception as exc:  # NATS still unavailable; retry next tick
+                log.debug("outbox flush deferred (%s)", type(exc).__name__)
+                break
+            await asyncio.to_thread(ctx.outbox.discard, path)
+        await _sleep_or_stop(stop, OUTBOX_FLUSH_SECONDS)
 
 
 async def _nak(msg: Any, delay: float) -> None:
     try:
         await msg.nak(delay=delay)
-    except Exception as exc:  # noqa: BLE001 - connection is already gone
+    except Exception as exc:
         log.warning("NAK failed (%s)", type(exc).__name__)
 
 
@@ -667,68 +833,76 @@ def _attempts(msg: Any) -> int:
 async def _heartbeat(msg: Any, ack_wait_seconds: int) -> None:
     if not hasattr(msg, "in_progress"):
         return
-    interval = max(5.0, ack_wait_seconds / 2.0)
+    # A third of the ACK window keeps heartbeats strictly inside every accepted value, including
+    # a deliberately short AI_ACK_WAIT_SECONDS (<5s); the old max(5s, wait/2) missed those.
+    interval = max(0.5, ack_wait_seconds / 3.0)
     while True:
         await asyncio.sleep(interval)
         try:
             await msg.in_progress()
-        except Exception:  # noqa: BLE001 - the handler will observe the lost ack
+        except Exception:
             return
 
 
 async def _handle_job(ctx: WorkerContext, msg: Any, kind: str) -> None:
     raw: bytes = msg.data
-    try:
-        job = parse_voice_job(raw) if kind == KIND_VOICE else parse_ocr_job(raw)
-    except InvalidJob as exc:
-        log.warning("discarding invalid %s envelope (%s)", kind, exc.code)
-        await _reject(ctx, msg, kind, raw, exc.code, retryable=False)
-        return
-
+    # Heartbeats must cover inference, completion publication and message settlement, not just
+    # inference: a slow NATS publish can otherwise let the ACK deadline expire.
     progress = asyncio.create_task(_heartbeat(msg, ctx.settings.ack_wait_seconds))
     try:
-        if kind == KIND_VOICE:
-            envelope = await process_voice_job(ctx, job)
-        else:
-            envelope = await process_ocr_job(ctx, job)
-    except (InvalidJob, InvalidMedia) as exc:
-        log.warning("discarding undecodable %s job (%s)", kind, exc.code)
-        await _reject(ctx, msg, kind, raw, exc.code, retryable=False, attempts=_attempts(msg))
-        return
-    except ModelUnavailable as exc:
-        attempts = _attempts(msg)
-        if attempts >= ctx.settings.max_deliver:
-            await _reject(ctx, msg, kind, raw, exc.code, retryable=False, attempts=attempts)
-        else:
-            await _nak(msg, min(30.0, 2.0 ** min(attempts, 5)))
-        return
-    except asyncio.CancelledError:
-        raise
-    except Exception as exc:  # noqa: BLE001 - unknown provider failure, never log payload
-        attempts = _attempts(msg)
-        log.error("job %s failed (%s), attempt %d", job.job_id, type(exc).__name__, attempts)
-        if attempts >= ctx.settings.max_deliver:
-            await _reject(ctx, msg, kind, raw, "ERR_RETRY_EXHAUSTED", retryable=False, attempts=attempts)
-        else:
-            await _nak(msg, min(30.0, 2.0 ** min(attempts, 5)))
-        return
+        try:
+            job = parse_voice_job(raw) if kind == KIND_VOICE else parse_ocr_job(raw)
+        except InvalidJob as exc:
+            log.warning("discarding invalid %s envelope (%s)", kind, exc.code)
+            await _reject(ctx, msg, kind, raw, exc.code, retryable=False)
+            return
+
+        try:
+            if kind == KIND_VOICE:
+                envelope = await process_voice_job(ctx, job)
+            else:
+                envelope = await process_ocr_job(ctx, job)
+        except (InvalidJob, InvalidMedia) as exc:
+            log.warning("discarding undecodable %s job (%s)", kind, exc.code)
+            await _reject(ctx, msg, kind, raw, exc.code, retryable=False, attempts=_attempts(msg))
+            return
+        except ModelUnavailable as exc:
+            attempts = _attempts(msg)
+            if attempts >= ctx.settings.max_deliver:
+                await _reject(ctx, msg, kind, raw, exc.code, retryable=False, attempts=attempts)
+            else:
+                await _nak(msg, min(30.0, 2.0 ** min(attempts, 5)))
+            return
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            attempts = _attempts(msg)
+            log.error("job %s failed (%s), attempt %d", job.job_id, type(exc).__name__, attempts)
+            if attempts >= ctx.settings.max_deliver:
+                await _reject(ctx, msg, kind, raw, "ERR_RETRY_EXHAUSTED", retryable=False, attempts=attempts)
+            else:
+                await _nak(msg, min(30.0, 2.0 ** min(attempts, 5)))
+            return
+
+        completion_id = _completion_id(kind, job.job_id)
+        try:
+            await _publish(ctx, envelope, completion_id)
+        except EnvelopeTooLarge as exc:
+            # Permanent: report a small FAILED envelope instead of NAK-looping a huge one.
+            log.error("completion envelope too large for job %s", job.job_id)
+            await _reject(ctx, msg, kind, raw, exc.code, retryable=False, attempts=_attempts(msg))
+            return
+        except Exception as exc:
+            log.error("completion publish failed (%s); spooling locally", type(exc).__name__)
+            stored = await asyncio.to_thread(ctx.outbox.store, envelope, completion_id)
+            if not stored:
+                await _nak(msg, 5.0)
+                return
+        await msg.ack()
     finally:
         progress.cancel()
         with suppress(asyncio.CancelledError):
             await progress
-
-    try:
-        await _publish(ctx, envelope, f"ai-{kind.lower()}-{job.job_id}")
-    except EnvelopeTooLarge as exc:
-        # Permanent: report a small FAILED envelope instead of NAK-looping a huge one.
-        log.error("completion envelope too large for job %s", job.job_id)
-        await _reject(ctx, msg, kind, raw, exc.code, retryable=False, attempts=_attempts(msg))
-        return
-    except Exception as exc:  # noqa: BLE001 - never ACK before the completion is in the stream
-        log.error("completion publish failed (%s); retrying", type(exc).__name__)
-        await _nak(msg, 5.0)
-        return
-    await msg.ack()
 
 
 async def _handle_override(ctx: WorkerContext, msg: Any) -> None:
@@ -738,7 +912,7 @@ async def _handle_override(ctx: WorkerContext, msg: Any) -> None:
         log.warning("discarding invalid override event (%s)", str(exc)[:80])
         await msg.term()
         return
-    ok = await asyncio.to_thread(ctx.recorder.record, record)
+    ok = await asyncio.to_thread(ctx.recorder.record, record, record.identity)
     if not ok:
         attempts = _attempts(msg)
         log.error("gold-standard append failed (%s), attempt %d", ctx.recorder.last_error, attempts)
@@ -761,7 +935,7 @@ async def _run_and_release(
         await handler(ctx, msg)
     except asyncio.CancelledError:
         raise
-    except Exception as exc:  # noqa: BLE001 - one bad message must not kill the consumer
+    except Exception as exc:
         log.error("message handler crashed (%s)", type(exc).__name__)
     finally:
         ctx.slots.release()
@@ -780,7 +954,7 @@ async def _consume(
         except asyncio.CancelledError:
             ctx.slots.release()
             raise
-        except Exception as exc:  # noqa: BLE001 - includes normal fetch timeout
+        except Exception as exc:
             ctx.slots.release()
             if stop.is_set():
                 return
@@ -795,6 +969,15 @@ async def _consume(
         task.add_done_callback(ctx.tasks.discard)
 
 
+def _durable_name(settings: WorkerSettings, name: str) -> str:
+    """Namespaced durable, scoped to the configured contract generation (no replay on upgrade)."""
+    generation = "".join(
+        ch if ch.isascii() and (ch.isalnum() or ch in "-_") else "_"
+        for ch in settings.durable_generation
+    )[:32] or "1"
+    return f"{settings.durable_prefix}-{name.lower()}-g{generation}"
+
+
 def _consumer_config(settings: WorkerSettings, *, max_ack_pending: int, ack_wait: int) -> Any:
     from nats.js.api import AckPolicy, ConsumerConfig, DeliverPolicy
 
@@ -803,7 +986,8 @@ def _consumer_config(settings: WorkerSettings, *, max_ack_pending: int, ack_wait
         ack_wait=ack_wait,
         max_deliver=settings.max_deliver,
         max_ack_pending=max_ack_pending,
-        deliver_policy=DeliverPolicy.ALL,
+        # Retained pre-cutover submissions are never replayed; see the module upgrade policy.
+        deliver_policy=DeliverPolicy.NEW,
     )
 
 
@@ -828,7 +1012,7 @@ async def run() -> int:
 
     import nats
 
-    nc = await _connect_with_retry(nats, settings, stop)
+    nc = await _connect_with_retry(nats, settings, stop, state)
     if nc is None:
         health_server.shutdown()
         health_server.server_close()
@@ -853,8 +1037,10 @@ async def run() -> int:
             recorder=recorder,
             state=state,
             slots=asyncio.Semaphore(settings.concurrency),
+            outbox=CompletionOutbox(settings.outbox_dir),
         )
-        tasks.append(asyncio.create_task(_connection_watchdog(state, nc, stop)))
+        tasks.append(asyncio.create_task(_connection_watchdog(state, nc, js, settings.stream, stop)))
+        tasks.append(asyncio.create_task(_flush_outbox(context, stop)))
         load_task = asyncio.create_task(registry.load_with_retry(stop))
         if not await registry.wait_ready(stop):
             return 0
@@ -878,10 +1064,10 @@ async def run() -> int:
                     max_ack_pending=settings.concurrency,
                     ack_wait=settings.ack_wait_seconds,
                 )
-                handler_fn = lambda ctx, msg, _kind=name: _handle_job(ctx, msg, _kind)  # noqa: E731
+                handler_fn = partial(_handle_job, kind=name)
             sub = await js.pull_subscribe(
                 subject,
-                durable=f"{settings.durable_prefix}-{name.lower()}",
+                durable=_durable_name(settings, name),
                 stream=settings.stream,
                 config=config,
             )
@@ -894,7 +1080,7 @@ async def run() -> int:
         return 0
     except asyncio.CancelledError:
         return 0
-    except Exception as exc:  # noqa: BLE001 - top-level operational failure
+    except Exception as exc:
         state.last_error = type(exc).__name__
         log.exception("fatal worker error")
         return 1

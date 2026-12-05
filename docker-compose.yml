@@ -295,6 +295,8 @@ services:
       AI_STRICT_MODELS: "true"
       AI_REQUIRED_ENGINES: "voice,embedder"
       AI_GOLD_STANDARD_PATH: "/var/lib/accmis-ai/overrides.jsonl"
+      AI_OUTBOX_DIR: "/var/lib/accmis-ai/outbox"
+      AI_DURABLE_GENERATION: "1"
       LOG_LEVEL: "INFO"
     volumes:
       - ai_models_cache:/models

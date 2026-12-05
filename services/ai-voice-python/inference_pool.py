@@ -14,9 +14,10 @@ from __future__ import annotations
 import asyncio
 import os
 import threading
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
-from typing import Callable, Final, TypeVar
+from typing import Final, TypeVar
 
 T = TypeVar("T")
 
@@ -70,7 +71,7 @@ def configure_inference_pool(max_workers: int | None = None) -> int:
         return _executor_workers
 
 
-async def run_bounded_inference(fn: Callable[..., T], *args: object, **kwargs: object) -> T:
+async def run_bounded_inference(fn: Callable[..., T], *args: object, **kwargs: object) -> T:  # noqa: UP047 - host test runtime is Python 3.10
     """Runs one blocking inference call on the bounded pool."""
     loop = asyncio.get_running_loop()
     bound = partial(fn, *args, **kwargs)

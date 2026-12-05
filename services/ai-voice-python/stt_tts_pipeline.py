@@ -165,7 +165,7 @@ class VoiceEngine:
                 return
             try:
                 from faster_whisper import WhisperModel
-            except Exception as exc:  # noqa: BLE001 - surface as a retryable readiness failure
+            except Exception as exc:
                 raise ModelUnavailable("ERR_STT_ENGINE_UNAVAILABLE") from exc
 
             s = self.settings
@@ -180,7 +180,7 @@ class VoiceEngine:
                     download_root=str(s.models_dir),
                     local_files_only=True,
                 )
-            except Exception as exc:  # noqa: BLE001 - missing weights must fail loudly, not download
+            except Exception as exc:
                 raise ModelUnavailable("ERR_STT_MODEL_UNAVAILABLE") from exc
 
             for lang, voice in (("en", s.piper_voice_en), ("sw", s.piper_voice_sw)):
@@ -190,7 +190,7 @@ class VoiceEngine:
                         from piper.voice import PiperVoice
 
                         self._voices[lang] = PiperVoice.load(str(path))
-                    except Exception:  # noqa: BLE001 - TTS is optional; STT must stay available
+                    except Exception:
                         continue
 
     def synthesize_readback(self, text: str, lang: str) -> bytes | None:
@@ -235,6 +235,12 @@ class VoiceEngine:
         raw_text = " ".join(texts)
         detected = getattr(info, "language", None) or language or "sw"
         confidence = round(weighted / weight, 4) if weight else 0.0
+        # Read-back is a convenience, never a reason to lose a successful transcript. A per-job
+        # Piper failure (bad phoneme, engine crash) degrades to "no read-back", not a NAK loop.
+        try:
+            readback = self.synthesize_readback(raw_text, detected)
+        except Exception:
+            readback = None
         return TranscriptionResult(
             raw_transcript=raw_text,
             normalized_transcript=normalize_kenyan_lexemes(raw_text),
@@ -242,5 +248,5 @@ class VoiceEngine:
             confidence=confidence,
             duration_seconds=round(len(pcm) / SAMPLE_RATE, 2),
             requires_human_review=confidence < MIN_CONFIDENCE_THRESHOLD or not raw_text,
-            readback_wav_bytes=self.synthesize_readback(raw_text, detected),
+            readback_wav_bytes=readback,
         )

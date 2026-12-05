@@ -110,13 +110,13 @@ class SoppecClassifier:
             if self._cache is None or self._cache[0] != model_id:
                 labels = [(code, text) for code, texts in PROTOTYPES.items() for text in texts]
                 vectors = self._embedder.embed_many([text for _code, text in labels])
-                self._cache = (model_id, [(code, e.vector) for (code, _t), e in zip(labels, vectors)])
+                self._cache = (model_id, [(code, e.vector) for (code, _t), e in zip(labels, vectors, strict=False)])
             return self._cache[1]
 
     def suggest(self, query_vec: list[float]) -> SoppecSuggestion:
         best: dict[str, float] = {}
         for code, proto in self._prototypes():
-            sim = math.fsum(a * b for a, b in zip(query_vec, proto))
+            sim = math.fsum(a * b for a, b in zip(query_vec, proto, strict=False))
             if sim > best.get(code, -2.0):
                 best[code] = sim
 

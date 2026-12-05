@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import json
+import sys
 
 import pytest
 
@@ -102,6 +103,15 @@ def test_ocr_job_has_no_caller_supplied_text_channel() -> None:
     job = parse_ocr_job(payload)
     assert job.image.inline == b"image"
     assert not hasattr(job, "fallback_text")
+
+
+def test_oversized_json_integer_is_rejected_as_an_invalid_envelope() -> None:
+    if not getattr(sys.int_info, "default_max_str_digits", 0):
+        pytest.skip("this CPython has no integer-string limit")
+    payload = ('{"job_id":"job-001","ignored":' + "9" * 5_000 + "}").encode()
+    with pytest.raises(InvalidJob) as exc_info:
+        parse_voice_job(payload)
+    assert exc_info.value.code == "ERR_INVALID_ENVELOPE"
 
 
 def test_best_effort_ids_never_raises() -> None:

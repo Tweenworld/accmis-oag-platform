@@ -8,6 +8,7 @@ import math
 import pytest
 from PIL import Image
 
+import active_learning
 import airgap
 from active_learning import (
     GoldStandardRecorder,
@@ -182,6 +183,84 @@ def test_override_event_rejects_non_canonical_codes() -> None:
     payload = json.dumps({"job_id": "job-78", "final_code": "MADE_UP_CODE"}).encode()
     with pytest.raises(ValueError):
         parse_override_event(payload)
+
+
+def test_override_recorder_deduplicates_redelivery_by_identity(tmp_path) -> None:
+    payload = json.dumps(
+        {
+            "job_id": "job-79",
+            "override_id": "ovr-1",
+            "complaint_id": "ACC/2026/00417",
+            "allegation_index": 0,
+            "overrider_sub": "counsel-kamau",
+            "predicted_code": "FAILURE_TO_ACCOUNT",
+            "final_code": "WITHHOLDING_FUNDS",
+        }
+    ).encode()
+    record = parse_override_event(payload)
+    path = tmp_path / "overrides.jsonl"
+    recorder = GoldStandardRecorder(path)
+
+    assert recorder.record(record, record.identity) is True
+    assert recorder.record(record, record.identity) is True
+
+    lines = path.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 1
+    assert json.loads(lines[0])["override_id"] == "ovr-1"
+
+
+def test_override_recorder_keeps_distinct_overrides_of_one_job(tmp_path) -> None:
+    base = {
+        "job_id": "job-80",
+        "complaint_id": "ACC/2026/00417",
+        "predicted_code": "FAILURE_TO_ACCOUNT",
+        "final_code": "WITHHOLDING_FUNDS",
+    }
+    path = tmp_path / "overrides.jsonl"
+    recorder = GoldStandardRecorder(path)
+    for index, override_id in ((0, "ovr-1"), (1, "ovr-2")):
+        payload = json.dumps(
+            {**base, "override_id": override_id, "allegation_index": index}
+        ).encode()
+        record = parse_override_event(payload)
+        assert recorder.record(record, record.identity) is True
+
+    assert len(path.read_text(encoding="utf-8").splitlines()) == 2
+
+
+def test_override_recorder_rolls_back_a_partial_append(tmp_path, monkeypatch) -> None:
+    record = parse_override_event(json.dumps({"job_id": "job-81", "final_code": "WITHHOLDING_FUNDS"}).encode())
+    path = tmp_path / "overrides.jsonl"
+    recorder = GoldStandardRecorder(path)
+    real_write = active_learning.os.write
+    calls = {"n": 0}
+
+    def flaky_write(fd: int, data) -> int:
+        if calls["n"] == 0:
+            calls["n"] += 1
+            real_write(fd, bytes(data[:10]))
+            raise OSError(28, "disk full")
+        return real_write(fd, data)
+
+    monkeypatch.setattr(active_learning.os, "write", flaky_write)
+
+    assert recorder.record(record) is False
+    assert path.stat().st_size == 0
+    assert recorder.record(record) is True
+    assert len(path.read_text(encoding="utf-8").splitlines()) == 1
+
+
+def test_override_recorder_isolates_a_torn_trailing_line(tmp_path) -> None:
+    path = tmp_path / "overrides.jsonl"
+    path.write_bytes(b'{"identity":"old","final_code":"WITHHOLDING_FUNDS"}\n{"identity":')
+    recorder = GoldStandardRecorder(path)
+    record = parse_override_event(json.dumps({"job_id": "job-82", "final_code": "WITHHOLDING_FUNDS"}).encode())
+
+    assert recorder.record(record) is True
+
+    lines = path.read_text(encoding="utf-8").splitlines()
+    assert json.loads(lines[0])["identity"] == "old"
+    assert json.loads(lines[-1])["job_id"] == "job-82"
 
 
 def test_airgap_blocks_database_drivers() -> None:

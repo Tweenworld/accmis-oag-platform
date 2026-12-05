@@ -39,7 +39,7 @@ class ZeroDBViolation(ImportError):
 
 
 class _DatabaseDriverBlocker(importlib.abc.MetaPathFinder):
-    def find_spec(self, fullname, path=None, target=None):  # noqa: ANN001, ARG002
+    def find_spec(self, fullname, path=None, target=None):
         if fullname.partition(".")[0] in FORBIDDEN_DB_MODULES:
             raise ZeroDBViolation(f"ERR_KDPA_ZERO_DB_VIOLATION: import of {fullname!r} is forbidden in the AI worker")
         return None
