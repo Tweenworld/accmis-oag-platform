@@ -279,12 +279,29 @@ services:
     environment:
       HF_HUB_OFFLINE: "1"
       TRANSFORMERS_OFFLINE: "1"
+      HF_DATASETS_OFFLINE: "1"
+      TOKENIZERS_PARALLELISM: "false"
       NATS_URL: "nats://nats:4222"
       WHISPER_MODEL_SIZE: "large-v3-turbo"
+      WHISPER_MODEL_PATH: "/models/faster-whisper-large-v3-turbo"
       WHISPER_COMPUTE_TYPE: "int8"
+      WHISPER_BEAM_SIZE: "3"
       MODEL_CACHE_DIR: "/models"
+      AI_HEALTH_PORT: "8090"
+      AI_MAX_CONCURRENCY: "2"
+      AI_ACK_WAIT_SECONDS: "300"
+      AI_MAX_DELIVER: "5"
+      AI_STRICT_MODELS: "true"
+      AI_REQUIRED_ENGINES: "voice,embedder"
+      LOG_LEVEL: "INFO"
     volumes:
       - ai_models_cache:/models
+    healthcheck:
+      test: ["CMD", "python", "-c", "import sys,urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8090/readyz', timeout=4).status == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 300s
+      retries: 3
 
   # 4. EDGE API GATEWAY, LOCAL MAIL/SMS SANDBOX & NEXT.JS 16 PORTAL
   kong:

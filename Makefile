@@ -9,6 +9,7 @@ PG_EXEC := $(COMPOSE) exec -T -e PGPASSWORD=$${POSTGRES_SUPERUSER_PASSWORD:-dev_
 
 .PHONY: help up down restart logs ps \
         init-infra migrate seed demo-reset \
+        bootstrap-models generate-fixtures \
         codegen codegen-sqlc codegen-proto codegen-openapi \
         lint lint-go lint-rust lint-python lint-web \
         test-invariants test-temporal test-all \
@@ -72,6 +73,18 @@ seed: ## Load Kenyan baseline data (47 counties, 13 SOPPEC codes, Q1 KPIs, DTC s
 		cat "$$f" | $(PG_EXEC); \
 	done
 	@$(PG_EXEC) -c "REFRESH MATERIALIZED VIEW CONCURRENTLY mv_quarterly_acc_scorecard;" 2>/dev/null || true
+
+bootstrap-models: ## Download air-gapped AI weights (online) and sync them into the ai_models_cache volume
+	@bash ./scripts/bootstrap_models.sh
+	@test -f ./models/OFFLINE_MANIFEST.json || { echo "ERROR: ./models/OFFLINE_MANIFEST.json missing" >&2; exit 1; }
+	@echo "==> Syncing ./models into the ai_models_cache volume (read-only at runtime)..."
+	@$(COMPOSE) run --rm --no-deps -T --user root -v "$(CURDIR)/models:/seed:ro" ai-voice-python \
+		sh -c "mkdir -p /models && cp -a /seed/. /models/ && chmod -R a+rX /models"
+	@echo "==> Restarting ai-voice-python so /readyz loads the newly provisioned weights..."
+	-@$(COMPOSE) restart ai-voice-python
+
+generate-fixtures: ## Regenerate deterministic synthetic M-Pesa/PDF fixtures and self-test OCR forensics
+	@python3 scripts/generate_synthetic_receipts.py --self-test
 
 demo-reset: ## Wipe transient demo mutations and restore exact Q1 baseline in <5 seconds
 	@echo "==> Resetting ACCMIS database to clean December 11 live demo baseline..."

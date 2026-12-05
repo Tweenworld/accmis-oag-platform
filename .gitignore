@@ -16,5 +16,14 @@ repo_structure.txt
 
 *.tsbuildinfo
 
+# Python bytecode / caches (services/ai-voice-python)
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+
+# Deterministically regenerated QA artifacts (scripts/generate_synthetic_receipts.py)
+scripts/fixtures/
+
 /infra/vault-tls/
 .kilo
