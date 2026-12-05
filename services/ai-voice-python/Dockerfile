@@ -24,8 +24,8 @@ COPY *.py ./
 RUN pip install --no-cache-dir ".[embeddings,tts,ocr]"
 
 RUN useradd --create-home --uid 10001 --shell /usr/sbin/nologin accmis \
-    && mkdir -p /models \
-    && chown -R accmis:accmis /app /models
+    && mkdir -p /models /var/lib/accmis-ai \
+    && chown -R accmis:accmis /app /models /var/lib/accmis-ai
 
 USER accmis:accmis
 

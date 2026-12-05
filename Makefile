@@ -79,7 +79,7 @@ bootstrap-models: ## Download air-gapped AI weights (online) and sync them into 
 	@test -f ./models/OFFLINE_MANIFEST.json || { echo "ERROR: ./models/OFFLINE_MANIFEST.json missing" >&2; exit 1; }
 	@echo "==> Syncing ./models into the ai_models_cache volume (read-only at runtime)..."
 	@$(COMPOSE) run --rm --no-deps -T --user root -v "$(CURDIR)/models:/seed:ro" ai-voice-python \
-		sh -c "mkdir -p /models && cp -a /seed/. /models/ && chmod -R a+rX /models"
+		sh -c "mkdir -p /models && cp -a /seed/. /models/ && chown -R 0:0 /models && chmod -R a+rX /models"
 	@echo "==> Restarting ai-voice-python so /readyz loads the newly provisioned weights..."
 	-@$(COMPOSE) restart ai-voice-python
 

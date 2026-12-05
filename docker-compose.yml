@@ -19,6 +19,7 @@ volumes:
   nats_data:
   seaweed_data:
   ai_models_cache:
+  ai_state:
 
 services:
   # 1. KERNEL DATA, CACHE, BUS, WORM STORAGE & KMS (INTERNAL NETWORK ONLY)
@@ -293,9 +294,11 @@ services:
       AI_MAX_DELIVER: "5"
       AI_STRICT_MODELS: "true"
       AI_REQUIRED_ENGINES: "voice,embedder"
+      AI_GOLD_STANDARD_PATH: "/var/lib/accmis-ai/overrides.jsonl"
       LOG_LEVEL: "INFO"
     volumes:
       - ai_models_cache:/models
+      - ai_state:/var/lib/accmis-ai
     healthcheck:
       test: ["CMD", "python", "-c", "import sys,urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8090/readyz', timeout=4).status == 200 else 1)"]
       interval: 30s

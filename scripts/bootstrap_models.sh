@@ -14,7 +14,7 @@ if [[ "${1:-}" == "--verify-only" ]]; then
 fi
 
 MODELS_DIR="${MODEL_CACHE_DIR:-./models}"
-STAGING_DIR="${MODELS_DIR}/.staging"
+STAGING_DIR=""
 HF_BASE="https://huggingface.co"
 # Keep in lock-step with services/ai-voice-python/stt_tts_pipeline.py (WHISPER_MODEL_PATH) and
 # docker-compose.yml. large-v3-turbo is the CTranslate2 repo faster-whisper maps "large-v3-turbo"
@@ -23,15 +23,25 @@ WHISPER_DIR_NAME="faster-whisper-large-v3-turbo"
 WHISPER_REPO="dropbox-dash/faster-whisper-large-v3-turbo"
 
 cleanup() {
-  rm -rf "${STAGING_DIR}"
+  # Only ever remove this invocation's staging directory; never touch the model cache.
+  [[ -n "${STAGING_DIR}" ]] && rm -rf "${STAGING_DIR}"
 }
 trap cleanup EXIT
 
-mkdir -p "${MODELS_DIR}/${WHISPER_DIR_NAME}" \
-         "${MODELS_DIR}/piper" \
-         "${MODELS_DIR}/bge-m3/1_Pooling" \
-         "${MODELS_DIR}/paddleocr" \
-         "${STAGING_DIR}"
+if [[ "${VERIFY_ONLY}" == "true" ]]; then
+  # The offline audit is strictly read-only: no mkdir, no staging, no cleanup of the cache.
+  if [[ ! -d "${MODELS_DIR}" ]]; then
+    echo "FATAL: model cache not found: ${MODELS_DIR}" >&2
+    exit 1
+  fi
+else
+  STAGING_DIR="${MODELS_DIR}/.staging.$$"
+  mkdir -p "${MODELS_DIR}/${WHISPER_DIR_NAME}" \
+           "${MODELS_DIR}/piper" \
+           "${MODELS_DIR}/bge-m3/1_Pooling" \
+           "${MODELS_DIR}/paddleocr" \
+           "${STAGING_DIR}"
+fi
 
 fetch_atomic() {
   local url="$1"
@@ -94,7 +104,7 @@ echo "[NOTE] OCR (${MODELS_DIR}/paddleocr/{det,rec,cls}) is optional; provision 
 echo "[NOTE] Runtime expects WHISPER_MODEL_PATH=${MODELS_DIR}/${WHISPER_DIR_NAME} and MODEL_CACHE_DIR=${MODELS_DIR}."
 echo "[NOTE] With docker compose, run 'make bootstrap-models' to sync ${MODELS_DIR} into the ai_models_cache volume."
 python3 - <<PY
-import datetime, hashlib, json, pathlib
+import datetime, hashlib, json, pathlib, re
 
 root = pathlib.Path("${MODELS_DIR}").resolve()
 verify_only = "${VERIFY_ONLY}" == "true"
@@ -124,19 +134,57 @@ missing = [rel for rel in required if not (root / rel).is_file() or (root / rel)
 if missing:
     raise SystemExit("FATAL: Missing required offline artifacts:\n  " + "\n  ".join(missing))
 
-for json_rel in ("piper/en_GB-alan-medium.onnx.json", "piper/sw_CD-lanfrica-medium.onnx.json", "${WHISPER_DIR_NAME}/config.json", "${WHISPER_DIR_NAME}/preprocessor_config.json", "bge-m3/config.json", "bge-m3/modules.json", "bge-m3/1_Pooling/config.json"):
+# bge-m3/modules.json is a JSON *array* in sentence-transformers models; every other sidecar
+# is an object. Both shapes must be non-empty, otherwise the runtime cannot load the model.
+object_json = (
+    "piper/en_GB-alan-medium.onnx.json",
+    "piper/sw_CD-lanfrica-medium.onnx.json",
+    "${WHISPER_DIR_NAME}/config.json",
+    "${WHISPER_DIR_NAME}/preprocessor_config.json",
+    "bge-m3/config.json",
+    "bge-m3/1_Pooling/config.json",
+)
+array_json = ("bge-m3/modules.json",)
+
+for json_rel in object_json:
     p = root / json_rel
-    # utf-8-sig tolerates a BOM from vendors/exports without changing BOM-less payloads.
-    parsed = json.loads(p.read_text(encoding="utf-8-sig"))
+    try:
+        parsed = json.loads(p.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"FATAL: Unreadable JSON model config {p}: {type(exc).__name__}") from exc
     if not isinstance(parsed, dict) or not parsed:
-        raise SystemExit(f"FATAL: Corrupt JSON model config: {p}")
+        raise SystemExit(f"FATAL: Corrupt JSON model config (expected non-empty object): {p}")
+
+for json_rel in array_json:
+    p = root / json_rel
+    try:
+        parsed = json.loads(p.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"FATAL: Unreadable JSON model manifest {p}: {type(exc).__name__}") from exc
+    if not isinstance(parsed, list) or not parsed:
+        raise SystemExit(f"FATAL: Corrupt JSON model manifest (expected non-empty array): {p}")
 
 manifest_path = root / "OFFLINE_MANIFEST.json"
-if verify_only and not manifest_path.is_file():
+existing = {}
+if manifest_path.is_file():
+    try:
+        existing = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"FATAL: Unreadable manifest {manifest_path}: {type(exc).__name__}") from exc
+    if (
+        not isinstance(existing, dict)
+        or existing.get("schema") != "accmis.offline-models.v1"
+        or existing.get("airgap_ready") is not True
+    ):
+        raise SystemExit(f"FATAL: Unrecognised or non-airgap manifest: {manifest_path}")
+elif verify_only:
     raise SystemExit(f"FATAL: {manifest_path} is missing; run the bootstrapper online once to create it")
-existing = json.loads(manifest_path.read_text(encoding="utf-8-sig")) if manifest_path.is_file() else {}
-if existing and (existing.get("schema") != "accmis.offline-models.v1" or existing.get("airgap_ready") is not True):
-    raise SystemExit(f"FATAL: Unrecognised or non-airgap manifest: {manifest_path}")
+
+recorded = existing.get("artifacts", {}) if existing else {}
+if not isinstance(recorded, dict):
+    raise SystemExit(f"FATAL: Manifest artifacts must be an object: {manifest_path}")
+
+sha_re = re.compile(r"^[0-9a-f]{64}$")
 artifacts = {}
 
 for rel in required:
@@ -146,13 +194,20 @@ for rel in required:
         for chunk in iter(lambda: fh.read(1024 * 1024), b""):
             h.update(chunk)
     digest = h.hexdigest()
-    if verify_only and rel in existing.get("artifacts", {}):
-        expected = existing["artifacts"][rel]["sha256"]
-        if digest != expected:
-            raise SystemExit(f"FATAL: SHA-256 drift on {rel}: got {digest}, expected {expected}")
+    entry = recorded.get(rel)
+    expected = entry.get("sha256") if isinstance(entry, dict) else None
+    if entry is not None and (not isinstance(expected, str) or not sha_re.fullmatch(expected)):
+        raise SystemExit(f"FATAL: Invalid recorded SHA-256 for {rel} in {manifest_path}")
+    if expected is not None and digest != expected:
+        # Never re-trust a changed file: an online run that skipped it must fail too.
+        raise SystemExit(f"FATAL: SHA-256 DRIFT DETECTED on {rel}: got {digest}, expected {expected}")
+    if verify_only and expected is None:
+        raise SystemExit(f"FATAL: No recorded SHA-256 for required artifact {rel}")
     artifacts[rel] = {"bytes": p.stat().st_size, "sha256": digest}
 
-if not verify_only:
+if verify_only:
+    print(f"VERIFIED: {len(required)} air-gapped artifacts matched the recorded manifest at {root}")
+else:
     manifest = {
         "schema": "accmis.offline-models.v1",
         "generated_at_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
@@ -160,7 +215,6 @@ if not verify_only:
         "artifacts": artifacts,
     }
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-
-print(f"VERIFIED: {len(required)} sovereign air-gapped artifacts passed integrity checks at {root}")
+    print(f"VERIFIED: {len(required)} air-gapped artifacts recorded in {manifest_path}")
 PY
 
