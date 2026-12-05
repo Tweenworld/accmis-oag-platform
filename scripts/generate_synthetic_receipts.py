@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import random
 import sys
 from dataclasses import asdict, dataclass
@@ -258,14 +259,24 @@ def generate_all_fixtures() -> list[FixtureSpec]:
     return finalized
 
 
-def verify_against_ocr_engine(specs: list[FixtureSpec]) -> None:
-    """Runs live forensic verification against services/ai-voice-python/ocr_forensics.py."""
+def verify_against_ocr_engine(specs: list[FixtureSpec], *, forensics_only: bool = False) -> None:
+    """Runs live verification against services/ai-voice-python/ocr_forensics.py.
+
+    By default the local PaddleOCR weights are loaded (``$MODEL_CACHE_DIR``, else ``./models``)
+    and every image fixture must yield its canonical M-Pesa code and KES amount. A host without
+    weights must opt out explicitly with ``--forensics-only``; it never passes silently.
+    """
     if str(AI_SERVICE_DIR) not in sys.path:
         sys.path.insert(0, str(AI_SERVICE_DIR))
 
     from ocr_forensics import OcrEngine  # type: ignore[import-not-found]
 
-    engine = OcrEngine()
+    models_dir = Path(os.environ.get("MODEL_CACHE_DIR", str(REPO_ROOT / "models")))
+    engine = OcrEngine(models_dir)
+    if not forensics_only:
+        # Raises ModelUnavailable (ERR_OCR_MODELS_MISSING) instead of skipping extraction checks.
+        engine.load()
+
     for spec in specs:
         raw = (FIXTURES_DIR / spec.filename).read_bytes()
         # OcrEngine.inspect sniffs the container from the bytes; there is no mime_type argument.
@@ -279,23 +290,27 @@ def verify_against_ocr_engine(specs: list[FixtureSpec]) -> None:
             raise AssertionError(
                 f"False positive tamper alert on {spec.filename}: {result.tamper_indicators}"
             )
-        # When PaddleOCR weights are present the extractor must recover the canonical facts;
-        # without them extracted_text is empty and only the tamper path is exercised.
-        if result.extracted_text:
-            missing_codes = set(spec.expected_tx_codes) - set(result.mpesa_tx_codes)
-            missing_amounts = set(spec.expected_amounts_kes) - set(result.extracted_amounts_kes)
-            if missing_codes or missing_amounts:
-                raise AssertionError(
-                    f"{spec.filename}: missing codes={sorted(missing_codes)} "
-                    f"amounts={sorted(missing_amounts)} from OCR text"
-                )
+        if forensics_only or result.media_type == "application/pdf":
+            # PDF slips are forensic-only by design: inspect() never extracts PDF text.
+            continue
+        if not result.extracted_text:
+            raise AssertionError(f"{spec.filename}: OCR returned no text with weights loaded")
+        missing_codes = set(spec.expected_tx_codes) - set(result.mpesa_tx_codes)
+        missing_amounts = set(spec.expected_amounts_kes) - set(result.extracted_amounts_kes)
+        if missing_codes or missing_amounts:
+            raise AssertionError(
+                f"{spec.filename}: missing codes={sorted(missing_codes)} "
+                f"amounts={sorted(missing_amounts)} from OCR text"
+            )
 
 
 if __name__ == "__main__":
     generated = generate_all_fixtures()
     if "--self-test" in sys.argv:
-        verify_against_ocr_engine(generated)
-        print("SELF-TEST PASSED: All 4 fixtures verified against OcrEngine.")
+        forensics_only = "--forensics-only" in sys.argv
+        verify_against_ocr_engine(generated, forensics_only=forensics_only)
+        scope = "tamper forensics only (OCR extraction NOT verified)" if forensics_only else "OCR extraction + forensics"
+        print(f"SELF-TEST PASSED: All {len(generated)} fixtures verified against OcrEngine ({scope}).")
     else:
         print(f"Generated {len(generated)} synthetic forensic fixtures in {FIXTURES_DIR}:")
         for item in generated:

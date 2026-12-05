@@ -73,6 +73,72 @@ def test_exif_editor_and_incremental_pdf_are_flagged_without_ocr() -> None:
     assert result.extracted_text == ""
 
 
+def test_glossary_ignores_non_ascii_case_folds() -> None:
+    # The long s (U+017F) case-folds to "s" under re.IGNORECASE; it must pass through, not KeyError.
+    assert normalize_kenyan_lexemes("\u017fhamba yangu") == "\u017fhamba yangu"
+
+
+def test_pdf_editor_in_a_later_revision_is_flagged() -> None:
+    from ocr_forensics import _pdf_forensics
+
+    pdf = (
+        b"%PDF-1.7\n1 0 obj << /Producer (HP Scanjet Pro) /CreationDate (D:20260101120000) >> endobj\n"
+        b"%%EOF\n"
+        b"2 0 obj << /Producer (Adobe Photoshop 2026) /ModDate (D:20260301090000) >> endobj\n"
+        b"%%EOF\n"
+    )
+    risk, flags = _pdf_forensics(pdf)
+    assert "PDF_PRODUCER_EDITOR:PHOTOSHOP" in flags
+    assert "PDF_INCREMENTAL_SAVES:1" in flags
+    assert "PDF_MODIFIED_AFTER_CREATION" in flags
+    assert risk >= 0.85
+
+
+@pytest.mark.parametrize("missing", ["det/inference.pdmodel", "rec/inference.pdiparams", "cls/inference.pdmodel"])
+def test_ocr_load_refuses_incomplete_models_before_constructing_paddle(tmp_path, missing) -> None:
+    from ocr_forensics import PADDLE_MODEL_FILES, PADDLE_MODEL_PARTS, missing_paddle_files
+
+    base = tmp_path / "paddleocr"
+    for part in PADDLE_MODEL_PARTS:
+        (base / part).mkdir(parents=True)
+        for name in PADDLE_MODEL_FILES:
+            (base / part / name).write_bytes(b"weights")
+    assert missing_paddle_files(base) == []
+    (base / missing).unlink()
+
+    with pytest.raises(ModelUnavailable) as exc_info:
+        OcrEngine(tmp_path).load()
+    assert exc_info.value.code == "ERR_OCR_MODELS_MISSING"
+
+
+def test_ocr_load_refuses_without_a_models_dir() -> None:
+    with pytest.raises(ModelUnavailable) as exc_info:
+        OcrEngine().load()
+    assert exc_info.value.code == "ERR_OCR_MODELS_MISSING"
+
+
+def test_readback_failure_preserves_the_transcript(monkeypatch) -> None:
+    from stt_tts_pipeline import VoiceEngine
+
+    engine = VoiceEngine(VoiceSettings())
+    segment = type("Seg", (), {"text": "Wakili alikula mbesha", "avg_logprob": -0.1, "end": 1.0, "start": 0.0})()
+    info = type("Info", (), {"language": "sw"})()
+    engine._whisper = type("W", (), {"transcribe": lambda self, *a, **k: ([segment], info)})()
+
+    def boom(text, language):
+        raise RuntimeError("piper crashed")
+
+    monkeypatch.setattr(engine, "synthesize_readback", boom)
+    monkeypatch.setattr(
+        "stt_tts_pipeline.decode_audio_bounded",
+        lambda data, max_seconds: [0.0] * 16_000,
+    )
+
+    result = engine.transcribe(b"audio", "sw")
+    assert result.raw_transcript == "Wakili alikula mbesha"
+    assert result.readback_wav_bytes is None
+
+
 def test_hashed_projection_is_unit_norm_and_never_claims_bge(tmp_path) -> None:
     embedder = SemanticEmbedder(tmp_path, allow_fallback=True)
     emb = embedder.embed("The advocate withheld client settlement money")

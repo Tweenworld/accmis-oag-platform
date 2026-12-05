@@ -601,6 +601,10 @@ async def _finalize(
     else:
         reasons.append("EMBEDDING_MODEL_UNAVAILABLE")
 
+    if stt is not None and stt.requires_human_review:
+        # The engine's own verdict (low confidence or empty transcript) must survive even when a
+        # caller-supplied fallback narrative scores well downstream.
+        reasons.append(f"STT_REQUIRES_REVIEW:{stt.confidence:.3f}")
     if ocr is not None:
         reasons.extend(ocr.review_reasons)
     reasons.extend(readback_reasons or [])

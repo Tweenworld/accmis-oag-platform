@@ -83,17 +83,24 @@ def _pdf_forensics(data: bytes) -> tuple[float, list[str]]:
     if eof_markers > allowed:
         flags.append(f"PDF_INCREMENTAL_SAVES:{eof_markers - allowed}")
         risk += 0.30
-    info: dict[str, str] = {}
-    # Scan the whole (contract-capped, <= 16 MiB) document. The old head/tail window missed an
-    # /Info dictionary emitted by a re-saving editor when it landed in the middle of the file.
+    # Scan the whole (contract-capped, <= 16 MiB) document and keep *every* revision's values: an
+    # incremental save appends a new /Info dictionary, and the editor that made it (e.g. Photoshop)
+    # usually appears only there, not in the original scanner's dictionary.
+    values: dict[str, list[str]] = {}
     for key, value in _PDF_INFO_RE.findall(data):
-        info.setdefault(key.decode(), value.decode("latin-1"))
+        values.setdefault(key.decode(), []).append(value.decode("latin-1"))
     for key in ("Producer", "Creator"):
-        if flag := _editor_indicator(f"PDF_{key.upper()}_EDITOR", info.get(key, "")):
+        flag = next(
+            (f for raw in values.get(key, []) if (f := _editor_indicator(f"PDF_{key.upper()}_EDITOR", raw))),
+            None,
+        )
+        if flag:
             flags.append(flag)
             risk += 0.55
             break
-    created, modified = info.get("CreationDate", "")[:16], info.get("ModDate", "")[:16]
+    created = next(iter(values.get("CreationDate", [])), "")[:16]
+    # The last ModDate belongs to the most recent revision.
+    modified = (values.get("ModDate") or [""])[-1][:16]
     if created and modified and created != modified:
         flags.append("PDF_MODIFIED_AFTER_CREATION")
         risk += 0.15
@@ -128,8 +135,23 @@ def _image_forensics(img: Any, source_format: str) -> tuple[float, list[str]]:
     return min(1.0, risk), flags
 
 
+PADDLE_MODEL_PARTS: Final[tuple[str, ...]] = ("det", "rec", "cls")
+PADDLE_MODEL_FILES: Final[tuple[str, ...]] = ("inference.pdmodel", "inference.pdiparams")
+
+
+def missing_paddle_files(base: Path) -> list[str]:
+    """Every file PaddleOCR 2.x would otherwise try to download (its ``maybe_download`` fetches
+    whenever ``inference.pdmodel`` or ``inference.pdiparams`` is absent, with no timeout)."""
+    return [
+        f"{part}/{name}"
+        for part in PADDLE_MODEL_PARTS
+        for name in PADDLE_MODEL_FILES
+        if not (base / part / name).is_file() or (base / part / name).stat().st_size == 0
+    ]
+
+
 class OcrEngine:
-    """Serialized PaddleOCR (2.x API). Model files live under $PADDLE_OCR_BASE_DIR (offline)."""
+    """Serialized PaddleOCR (2.x API). Model files live under ``<models_dir>/paddleocr`` (offline)."""
 
     def __init__(self, models_dir: Path | None = None) -> None:
         self.models_dir = models_dir
@@ -145,6 +167,13 @@ class OcrEngine:
         return "paddleocr-2/en" if self._ocr is not None else "none"
 
     def load(self) -> None:
+        # Validate before importing or constructing PaddleOCR: with any file missing, the
+        # constructor would attempt a network download (and hang until the air-gap refuses it).
+        if self.models_dir is None:
+            raise ModelUnavailable("ERR_OCR_MODELS_MISSING")
+        base = self.models_dir / "paddleocr"
+        if missing_paddle_files(base):
+            raise ModelUnavailable("ERR_OCR_MODELS_MISSING")
         try:
             from paddleocr import PaddleOCR
         except Exception as exc:
@@ -155,16 +184,10 @@ class OcrEngine:
             "lang": "en",
             "show_log": False,
             "use_gpu": False,
+            "det_model_dir": str(base / "det"),
+            "rec_model_dir": str(base / "rec"),
+            "cls_model_dir": str(base / "cls"),
         }
-        if self.models_dir is not None:
-            base = self.models_dir / "paddleocr"
-            det, rec, cls = base / "det", base / "rec", base / "cls"
-            if not (det.is_dir() and rec.is_dir()):
-                raise ModelUnavailable("ERR_OCR_MODELS_MISSING")
-            kwargs["det_model_dir"] = str(det)
-            kwargs["rec_model_dir"] = str(rec)
-            if cls.is_dir():
-                kwargs["cls_model_dir"] = str(cls)
         try:
             self._ocr = PaddleOCR(**kwargs)
         except Exception as exc:

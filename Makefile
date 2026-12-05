@@ -83,8 +83,10 @@ bootstrap-models: ## Download air-gapped AI weights (online) and sync them into 
 	@echo "==> Restarting ai-voice-python so /readyz loads the newly provisioned weights..."
 	-@$(COMPOSE) restart ai-voice-python
 
-generate-fixtures: ## Regenerate deterministic synthetic M-Pesa/PDF fixtures and self-test OCR forensics
-	@python3 scripts/generate_synthetic_receipts.py --self-test
+FIXTURE_FLAGS ?= --self-test
+
+generate-fixtures: ## Regenerate synthetic M-Pesa/PDF fixtures and self-test OCR (FIXTURE_FLAGS="--self-test --forensics-only" without weights)
+	@python3 scripts/generate_synthetic_receipts.py $(FIXTURE_FLAGS)
 
 demo-reset: ## Wipe transient demo mutations and restore exact Q1 baseline in <5 seconds
 	@echo "==> Resetting ACCMIS database to clean December 11 live demo baseline..."

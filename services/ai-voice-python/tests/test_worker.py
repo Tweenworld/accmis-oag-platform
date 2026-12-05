@@ -386,13 +386,29 @@ class HandlerTests(unittest.IsolatedAsyncioTestCase):
         msg.ack.assert_awaited_once()
 
     async def test_ocr_text_is_preserved_verbatim_not_sheng_rewritten(self) -> None:
-        ctx = _context()
+        # "Wakili" is a glossary term: the voice path would append "(advocate)"; OCR must not.
+        text = "QK89X2M1LP Confirmed. Ksh150,000.00 paid to Wakili Chambers"
+        ctx = _context(inspect=lambda data: replace(_receipt(), extracted_text=text))
         msg = _msg(_ocr_job(image_base64=base64.b64encode(b"image").decode("ascii")))
 
         await worker._handle_job(ctx, msg, KIND_OCR)
 
         envelope = json.loads(ctx.js.publish.call_args.args[1])
-        self.assertEqual(envelope["normalized_narrative"], "QK89X2M1LP Confirmed. Ksh150,000.00")
+        self.assertEqual(envelope["normalized_narrative"], text)
+        self.assertNotIn("(advocate)", envelope["normalized_narrative"])
+
+    async def test_voice_engine_review_flag_survives_a_confident_fallback(self) -> None:
+        low = replace(_transcription(), raw_transcript="", normalized_transcript="", confidence=0.95, requires_human_review=True)
+        ctx = _context(transcribe=lambda audio, language: low)
+        msg = _msg(_voice_job(narrative_text="Wakili withheld my settlement money"))
+
+        await worker._handle_job(ctx, msg, KIND_VOICE)
+
+        envelope = json.loads(ctx.js.publish.call_args.args[1])
+        self.assertTrue(envelope["needs_human_verification"])
+        self.assertNotEqual(envelope["suggested_priority"], "AUTO_ACCEPTED")
+        self.assertTrue(any(r.startswith("STT_REQUIRES_REVIEW") for r in envelope["review_reasons"]))
+        self.assertIn("settlement", envelope["normalized_narrative"])
 
     async def test_object_ref_digest_mismatch_is_terminal(self) -> None:
         store = SimpleNamespace(

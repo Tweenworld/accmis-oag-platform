@@ -51,7 +51,9 @@ _SHENG_NORMALIZATION_MAP: Final[dict[str, str]] = {
 }
 _LEXEME_RE: Final[re.Pattern[str]] = re.compile(
     r"\b(" + "|".join(re.escape(k) for k in sorted(_SHENG_NORMALIZATION_MAP, key=len, reverse=True)) + r")\b",
-    re.IGNORECASE,
+    # ASCII-only: under plain IGNORECASE a long-s (U+017F) spelling matches "shamba" but .lower() keeps the
+    # long s, so the dictionary lookup would raise KeyError. Glossary keys are all ASCII.
+    re.IGNORECASE | re.ASCII,
 )
 
 
