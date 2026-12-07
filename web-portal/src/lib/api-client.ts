@@ -1,0 +1,405 @@
+﻿import createClient, { type Middleware } from "openapi-fetch";
+import { z } from "zod";
+import type { components } from "../types/generated/accmis-api";
+import { getStaffToken } from "./access-token";
+
+/*
+ * Typed access to the ACCMIS API.
+ *
+ * Source of truth: the Go handlers in services/core-go/internal/transport/http (routes.go,
+ * vault_routes.go). The generated `accmis-api.d.ts` (from contracts/openapi/accmis-v1.yaml) disagrees
+ * with them on most routes (path prefix, intake fields, tile URL shape, search response), so the
+ * paths below mirror the Go handlers. Routes that exist only in the OpenAPI file are marked
+ * "OpenAPI only": core-go does not serve them yet and the UI handles that honestly.
+ *
+ * Browsers call same-origin `/api/v1/...`; src/proxy.ts rewrites those requests to the backend
+ * (INTERNAL_API_URL), so no CORS configuration and no public backend URL is needed.
+ */
+
+// ------------------------------------------------------------------ backend location
+/** Backend origin for server-side code (Server Components, proxy). Never exposed to the browser. */
+export function internalApiBaseUrl(): string | null {
+  const raw = process.env.INTERNAL_API_URL ?? process.env.INTERNAL_API_BASE_URL ?? "";
+  const trimmed = raw.trim().replace(/\/+$/, "");
+  return trimmed === "" ? null : trimmed;
+}
+
+// ------------------------------------------------------------------ wire types (core-go)
+export interface ProblemDetails {
+  title?: string;
+  status?: number;
+  detail?: string;
+  errors?: { message?: string; location?: string }[];
+}
+
+type ResponseHeaders = { [name: string]: unknown };
+type Json<T> = { headers: ResponseHeaders; content: { "application/json": T } };
+type Problem = { headers: ResponseHeaders; content: { "application/problem+json": ProblemDetails } };
+type Params<Q = never, P = never> = ([Q] extends [never] ? { query?: never } : { query: Q }) &
+  ([P] extends [never] ? { path?: never } : { path: P }) & { header?: never; cookie?: never };
+type NoParams = { query?: never; header?: never; path?: never; cookie?: never };
+
+export interface IntakeRequest {
+  intake_channel: string;
+  office_region_id?: string;
+  county_code: number;
+  complainant_id_hash: string;
+  narrative_text: string;
+  narrative_language?: string;
+}
+
+export interface SealEvidenceRequest {
+  complaint_or_helpform_ref: string;
+  original_filename: string;
+  mime_type: string;
+  payload_base64: string;
+  intake_channel: string;
+  is_physical_original_returned: boolean;
+  physical_exhibit_bag_barcode?: string;
+}
+
+export interface BatchApproveRequest {
+  items: {
+    complaint_id: string;
+    acc_ref_number?: string;
+    recommendation_id: string;
+    approved: boolean;
+    review_notes?: string;
+  }[];
+}
+
+export type CountReplyRequest = components["schemas"]["RespondentCountReplyRequest"];
+export type PleaPosture = CountReplyRequest["respondent_plea_posture"];
+export const PLEA_POSTURES: readonly PleaPosture[] = [
+  "ADMIT_AND_PROPOSE_SETTLEMENT",
+  "DENY_WITH_SUBSTANTIVE_DEFENCE",
+  "PLEAD_FEE_DISPUTE_TAXATION",
+  "PRELIMINARY_OBJECTION",
+];
+
+export interface ContractPaths {
+  /** routes.go: public, no token. */
+  "/api/v1/executive/scorecard": {
+    parameters: NoParams;
+    get: { parameters: NoParams; requestBody?: never; responses: { 200: Json<unknown>; default: Problem } };
+  };
+  /** routes.go: public, no token. Returns at most 15 rows. */
+  "/api/v1/public/advocates/search": {
+    parameters: NoParams;
+    get: {
+      parameters: Params<{ q: string }>;
+      requestBody?: never;
+      responses: { 200: Json<unknown>; default: Problem };
+    };
+  };
+  /** routes.go: requires a Bearer token carrying a `complainant_id_hash` claim. */
+  "/api/v1/complaints/intake": {
+    parameters: NoParams;
+    post: {
+      parameters: NoParams;
+      requestBody: { content: { "application/json": IntakeRequest } };
+      responses: { 201: Json<unknown>; default: Problem };
+    };
+  };
+  /** vault_routes.go: requires any valid Bearer token. */
+  "/api/v1/evidence/seal": {
+    parameters: NoParams;
+    post: {
+      parameters: NoParams;
+      requestBody: { content: { "application/json": SealEvidenceRequest } };
+      responses: { 201: Json<unknown>; default: Problem };
+    };
+  };
+  /** vault_routes.go: requires a Bearer token with exactly one ACCMIS role. */
+  "/api/v1/workbench/complaints/{complaintId}/tiles": {
+    parameters: NoParams;
+    get: {
+      parameters: Params<{ worm_key: string; page: number; tile_x: number; tile_y: number }, { complaintId: string }>;
+      requestBody?: never;
+      responses: { 200: Json<unknown>; default: Problem };
+    };
+  };
+  /** vault_routes.go: SUPERVISOR or COMMISSIONER role and acr = "mfa". */
+  "/api/v1/workbench/supervisor/batch-approve": {
+    parameters: NoParams;
+    post: {
+      parameters: NoParams;
+      requestBody: { content: { "application/json": BatchApproveRequest } };
+      responses: { 200: Json<unknown>; default: Problem };
+    };
+  };
+  /** OpenAPI only: not served by core-go yet. */
+  "/api/v1/public/verify-cogs/{token}": {
+    parameters: NoParams;
+    get: {
+      parameters: Params<never, { token: string }>;
+      requestBody?: never;
+      responses: { 200: Json<unknown>; default: Problem };
+    };
+  };
+  /** OpenAPI only: not served by core-go yet. One count per request. */
+  "/api/v1/advocate/complaints/{complaintId}/reply": {
+    parameters: NoParams;
+    post: {
+      parameters: Params<never, { complaintId: string }>;
+      requestBody: { content: { "application/json": CountReplyRequest } };
+      responses: { 200: Json<unknown>; default: Problem };
+    };
+  };
+}
+
+// ------------------------------------------------------------------ runtime response schemas
+const nullableText = z.string().nullable().optional();
+
+export const advocateSearchRowSchema = z.object({
+  advocate_id: z.string().uuid(),
+  p105_roll_number: z.string(),
+  full_name: z.string(),
+  law_firm_name: nullableText,
+  office_town: nullableText,
+  office_building: nullableText,
+  lsk_practising_status: z.string(),
+});
+export type AdvocateSearchRow = z.infer<typeof advocateSearchRowSchema>;
+export const advocateSearchResponseSchema = z.array(advocateSearchRowSchema);
+
+export const intakeResponseSchema = z.object({
+  help_form_id: z.string(),
+  crisis_flag: z.enum(["NONE", "SELF_HARM_ALERT", "VIOLENCE_THREAT"]),
+  helpline_number: z.string().optional(),
+  emergency_message: z.string().optional(),
+});
+export type IntakeResponse = z.infer<typeof intakeResponseSchema>;
+
+export const sealResponseSchema = z.object({
+  evidence_id: z.string().min(1),
+  seaweed_worm_key: z.string(),
+  sha256_digest: z.string().regex(/^[0-9a-f]{64}$/i),
+  s106b_certificate_worm_key: z.string(),
+  sanitized_byte_size: z.number().int().nonnegative(),
+  sealed_at_utc: z.string().min(1),
+});
+export type SealResponse = z.infer<typeof sealResponseSchema>;
+
+export const tileResponseSchema = z.object({
+  tile_png_base64: z.string().min(1),
+  total_pages: z.number().int().positive(),
+  grid_cols: z.number().int().positive(),
+  grid_rows: z.number().int().positive(),
+});
+
+export const batchApproveResponseSchema = z.object({
+  items: z
+    .array(z.object({ complaint_id: z.string(), accepted: z.boolean(), error: z.string().optional() }))
+    .nullable(),
+  dispatched: z.number().int(),
+  failed: z.number().int(),
+});
+
+/** OpenAPI `CoGSVerificationResult`. */
+export const cogsVerificationSchema = z.object({
+  valid: z.boolean(),
+  certificate_serial: z.string(),
+  p105_roll_number: z.string(),
+  advocate_full_name: z.string().optional(),
+  lsk_practising_status: z.string(),
+  active_sanction_dtc: z.string().nullable().optional(),
+  issued_at_utc: z.string(),
+  expires_at_utc: z.string(),
+});
+export type CoGSVerification = z.infer<typeof cogsVerificationSchema>;
+
+/** The scorecard handler's fields: integer counts plus one exact decimal string. */
+export const scorecardSchema = z.record(z.union([z.number().int(), z.string().regex(/^-?\d+(\.\d{1,2})?$/)]));
+export type Scorecard = z.infer<typeof scorecardSchema>;
+
+// ------------------------------------------------------------------ client + middleware
+let requestCounter = 0;
+
+/** Adds X-Request-ID and, when a staff token is held in memory, the Bearer token. */
+const authMiddleware: Middleware = {
+  async onRequest({ request }) {
+    if (!request.headers.has("X-Request-ID")) {
+      requestCounter += 1;
+      request.headers.set("X-Request-ID", `${crypto.randomUUID()}-${requestCounter}`);
+    }
+    const token = getStaffToken();
+    if (token !== null && !request.headers.has("Authorization")) {
+      request.headers.set("Authorization", `Bearer ${token}`);
+    }
+    return request;
+  },
+};
+
+function browserBaseUrl(): string {
+  return typeof window === "undefined" ? "http://localhost" : window.location.origin;
+}
+
+/** Browser client: same-origin `/api/v1`, rewritten to the backend by src/proxy.ts. */
+export const api = createClient<ContractPaths>({ baseUrl: browserBaseUrl(), headers: { Accept: "application/json" } });
+api.use(authMiddleware);
+
+/** Server client for Server Components. Null when no backend is configured. */
+export function createServerApi(): ReturnType<typeof createClient<ContractPaths>> | null {
+  const base = internalApiBaseUrl();
+  if (base === null) return null;
+  return createClient<ContractPaths>({ baseUrl: base, headers: { Accept: "application/json" } });
+}
+
+// ------------------------------------------------------------------ outcomes
+export type ApiFailure =
+  | { kind: "network" }
+  | { kind: "http"; status: number; problem: ProblemDetails | null; isProblemJson: boolean }
+  | { kind: "schema" };
+
+export type ApiResult<T> = { ok: true; data: T; response: Response } | { ok: false; failure: ApiFailure };
+
+function isProblem(value: unknown): value is ProblemDetails {
+  return typeof value === "object" && value !== null && ("detail" in value || "title" in value);
+}
+
+/** Wraps an openapi-fetch call: validates 2xx bodies, classifies failures, never throws (except aborts). */
+export async function callApi<T>(
+  run: () => Promise<{ data?: unknown; error?: unknown; response: Response }>,
+  schema: z.ZodType<T>,
+): Promise<ApiResult<T>> {
+  let outcome: { data?: unknown; error?: unknown; response: Response };
+  try {
+    outcome = await run();
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") throw err;
+    return { ok: false, failure: { kind: "network" } };
+  }
+  const { response } = outcome;
+  if (!response.ok) {
+    const contentType = response.headers.get("content-type") ?? "";
+    return {
+      ok: false,
+      failure: {
+        kind: "http",
+        status: response.status,
+        problem: isProblem(outcome.error) ? outcome.error : null,
+        isProblemJson: contentType.includes("application/problem+json"),
+      },
+    };
+  }
+  const parsed = schema.safeParse(outcome.data);
+  if (!parsed.success) return { ok: false, failure: { kind: "schema" } };
+  return { ok: true, data: parsed.data, response };
+}
+
+/** A short, non-sensitive description of a failure for display. */
+export function describeFailure(failure: ApiFailure): string {
+  if (failure.kind === "network") return "network unreachable";
+  if (failure.kind === "schema") return "unexpected response from server";
+  const detail = failure.problem?.detail ?? failure.problem?.title;
+  return detail ? `HTTP ${failure.status}: ${detail}` : `HTTP ${failure.status}`;
+}
+
+// ------------------------------------------------------------------ size limits
+/** Huma v2 default `MaxBodyBytes` (core-go sets no override): 1 MiB per request body. */
+export const SERVER_MAX_BODY_BYTES = 1024 * 1024;
+/** Space reserved for the non-payload JSON fields of /evidence/seal. */
+const SEAL_ENVELOPE_RESERVE_BYTES = 4096;
+/** Largest raw file whose base64 encoding still fits the 1 MiB body: 4 * ceil(n / 3) <= budget. */
+export const MAX_SEAL_RAW_BYTES = Math.floor((SERVER_MAX_BODY_BYTES - SEAL_ENVELOPE_RESERVE_BYTES) / 4) * 3;
+
+/** UTF-8 size of a JSON request body, to enforce the server limit before sending. */
+export function jsonBodyBytes(body: unknown): number {
+  return new TextEncoder().encode(JSON.stringify(body)).byteLength;
+}
+
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KiB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
+}
+
+/** Base64 in 32 KiB slices, so large buffers never overflow the call stack. */
+export function bytesToBase64(bytes: Uint8Array): string {
+  const CHUNK = 0x8000;
+  let binary = "";
+  for (let offset = 0; offset < bytes.length; offset += CHUNK) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + CHUNK));
+  }
+  return btoa(binary);
+}
+
+/** Base64 to bytes (for server-sent PNG tiles). */
+export function base64ToBytes(base64: string): Uint8Array<ArrayBuffer> {
+  const binary = atob(base64);
+  const out = new Uint8Array(new ArrayBuffer(binary.length));
+  for (let i = 0; i < binary.length; i += 1) out[i] = binary.charCodeAt(i);
+  return out;
+}
+
+// ------------------------------------------------------------------ money (BigInt cents only)
+const KES_PATTERN = /^(-)?(\d{1,15})(?:\.(\d{1,2}))?$/;
+
+/**
+ * Parses a decimal KES string ("24794270.00", "KES 1,250.5") into exact BigInt cents.
+ * Returns null for anything that is not a plain amount with at most 2 decimal places: amounts are
+ * never rounded or truncated silently.
+ */
+export function parseKesToCents(raw: string): bigint | null {
+  const cleaned = raw.trim().replace(/^KES\s*/i, "").replace(/[,\s]/g, "");
+  const match = KES_PATTERN.exec(cleaned);
+  if (match === null) return null;
+  const [, sign, whole, frac = ""] = match;
+  const cents = BigInt(whole) * 100n + BigInt(frac.padEnd(2, "0"));
+  return sign === "-" ? -cents : cents;
+}
+
+/** Formats cents as "KES 24,794,270.00". */
+export function formatCentsToKes(cents: bigint): string {
+  const negative = cents < 0n;
+  const abs = negative ? -cents : cents;
+  const whole = (abs / 100n).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  const frac = (abs % 100n).toString().padStart(2, "0");
+  return `${negative ? "-" : ""}KES ${whole}.${frac}`;
+}
+
+/** Formats a server decimal string exactly; unparseable input is shown as received. */
+export function formatKesExact(raw: string): string {
+  const cents = parseKesToCents(raw);
+  return cents === null ? raw : formatCentsToKes(cents);
+}
+
+/**
+ * Mirrors core-go domain.GenerateSafeHarborSchedule: total > 0, 1..36 months, equal base
+ * installments truncated to the cent, remainder cents on the final installment. A preview only;
+ * the server's schedule is authoritative.
+ */
+export function computeSafeHarborCentsSchedule(totalCents: bigint, months: number): bigint[] {
+  if (totalCents <= 0n || !Number.isInteger(months) || months < 1 || months > 36) return [];
+  const count = BigInt(months);
+  const base = totalCents / count;
+  const schedule: bigint[] = Array.from({ length: months - 1 }, () => base);
+  schedule.push(totalCents - base * (count - 1n));
+  return schedule;
+}
+
+// ------------------------------------------------------------------ cached scorecard snapshot
+/**
+ * Shown only when the scorecard API fails, labelled "Cached snapshot, not live". Values are the
+ * verified FY 2026/27 Q1 baseline (AGENTS.md R01; outreach counts match db/seed/003_kenya_baseline.sql).
+ */
+export const Q1_VERIFIED_FALLBACK_PERIOD = "FY 2026/27 Q1";
+export const Q1_VERIFIED_FALLBACK: Scorecard = {
+  active_running_files: 3433,
+  walkin_counter_logs: 1243,
+  total_registered_complaints: 416,
+  cogs_requests_received: 105,
+  cogs_approved_count: 97,
+  cogs_denied_count: 8,
+  ihadr_referred_count: 79,
+  ihadr_settled_count: 21,
+  ihadr_escalated_count: 58,
+  total_recovered_kes: "24794270.00",
+  dt_filings_count: 47,
+  dt_total_dispositions: 49,
+  active_suspensions_count: 3,
+  active_strikeoffs_count: 1,
+  outreach_events_count: 2,
+  outreach_students_reached: 1330,
+};

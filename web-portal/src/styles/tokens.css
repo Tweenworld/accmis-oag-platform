@@ -1,0 +1,130 @@
+@import "tailwindcss";
+
+/*
+ * Colour roles. Each colour has exactly one semantic job and is always paired with an icon and a
+ * text label (see components/StatusBadge.tsx), so no state is conveyed by colour alone.
+ * Ratios below were computed with the WCAG relative-luminance formula for the pairs in use.
+ */
+:root {
+  --bg-canvas: #fbf9f5; /* page background */
+  --bg-surface: #ffffff; /* cards, forms */
+  --bg-elevated: #f3efe6; /* table headers, side panels */
+  --border-hairline: #e2ddd2; /* decorative dividers only (1.29:1, never a control border) */
+  --border-strong: #6b665c; /* form-control and focusable borders: 5.43:1 on canvas (WCAG 1.4.11) */
+
+  --ink-primary: #141413; /* 17.53:1 on canvas */
+  --ink-secondary: #4a4843; /* 8.69:1 on canvas, 7.96:1 on elevated */
+
+  --brand-navy: #12263f; /* primary actions, active navigation, focus: 14.53:1; white on navy 15.28:1 */
+  --brand-crimson: #8b1e1e; /* danger only: 8.67:1 on canvas */
+  --brand-crimson-bg: #fdf2f2; /* crimson on this tint 8.32:1 */
+  --brand-emerald: #135e3d; /* valid / cleared / online: 7.41:1 on canvas */
+  --brand-emerald-bg: #eef7f1; /* emerald on this tint 7.12:1 */
+  --brand-amber: #7a4400; /* Without Prejudice IHADR room only: 7.49:1 on amber-bg */
+  --brand-amber-bg: #fff8eb;
+  --brand-slate: #334155; /* offline regional queue only: 9.45:1 on slate tint */
+  --bg-slate-tint: #f1f5f9;
+  --brand-gold: #a6791e; /* decorative trim only (3.72:1, never text) */
+  --brand-gold-text: #6e5014; /* gold-coloured text if ever needed: 7.08:1 on canvas */
+
+  --font-ui: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", "Helvetica Neue", Arial, sans-serif;
+  --font-legal: Georgia, "Times New Roman", serif;
+  --font-digest: ui-monospace, "Cascadia Mono", "SFMono-Regular", Menlo, Consolas, monospace;
+}
+
+/* Tailwind v4 utilities bound to the semantic tokens: bg-canvas, text-ink, border-strong, ... */
+@theme inline {
+  --color-canvas: var(--bg-canvas);
+  --color-surface: var(--bg-surface);
+  --color-elevated: var(--bg-elevated);
+  --color-hairline: var(--border-hairline);
+  --color-strong: var(--border-strong);
+  --color-ink: var(--ink-primary);
+  --color-ink-2: var(--ink-secondary);
+  --color-navy: var(--brand-navy);
+  --color-crimson: var(--brand-crimson);
+  --color-crimson-tint: var(--brand-crimson-bg);
+  --color-emerald: var(--brand-emerald);
+  --color-emerald-tint: var(--brand-emerald-bg);
+  --color-amber: var(--brand-amber);
+  --color-amber-tint: var(--brand-amber-bg);
+  --color-offline: var(--brand-slate);
+  --color-offline-tint: var(--bg-slate-tint);
+  --color-gold: var(--brand-gold);
+  --color-gold-ink: var(--brand-gold-text);
+
+  --font-sans: var(--font-ui);
+  --font-serif: var(--font-legal);
+  --font-mono: var(--font-digest);
+}
+
+@layer base {
+  html,
+  body {
+    background-color: var(--bg-canvas);
+    color: var(--ink-primary);
+    font-family: var(--font-ui);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* 3 px focus outline in navy (14.53:1 on canvas) for every keyboard-focusable element. */
+  :focus-visible {
+    outline: 3px solid var(--brand-navy);
+    outline-offset: 2px;
+  }
+
+  /* Headings receive programmatic focus on step and route changes; no outline for that case. */
+  [data-focus-heading]:focus:not(:focus-visible) {
+    outline: none;
+  }
+}
+
+@layer utilities {
+  .tabular-kes {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .touch-target-aaa {
+    min-height: 48px;
+    min-width: 48px;
+  }
+}
+
+/* Reduced motion: every transition and animation completes instantly (0 ms). */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/*
+ * Printing. When a page marks a print region (receipt, folder sticker), only that region prints.
+ * Pages without a print region print normally.
+ */
+@media print {
+  body:has([data-print-region]) * {
+    visibility: hidden;
+  }
+
+  body:has([data-print-region]) [data-print-region],
+  body:has([data-print-region]) [data-print-region] * {
+    visibility: visible;
+  }
+
+  body:has([data-print-region]) [data-print-region] {
+    position: absolute;
+    inset: 0 auto auto 0;
+    width: 100%;
+    border: none;
+    box-shadow: none;
+  }
+
+  [data-print-hide] {
+    display: none !important;
+  }
+}
