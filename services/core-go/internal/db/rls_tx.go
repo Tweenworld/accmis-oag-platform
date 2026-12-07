@@ -65,7 +65,14 @@ func WithRLSContext(ctx context.Context, pool *pgxpool.Pool, claims ActorClaims,
 	}()
 
 	// set_config(..., true) is equivalent to SET LOCAL and parameterizes safely against SQL injection.
-	if _, err := tx.Exec(ctx, "SELECT set_config('app.user_role', $1, true), set_config('app.user_sub', $2, true)", normalizedRole, claims.Subject); err != nil {
+	// Both `app.current_role` (e2e contract) and `app.user_role` (001 policy) are bound to the same
+	// verified value; `app.actor_sub` mirrors `app.user_sub` for the ai_jobs owner policy.
+	if _, err := tx.Exec(ctx,
+		`SELECT set_config('app.user_role', $1, true),
+		        set_config('app.current_role', $1, true),
+		        set_config('app.user_sub', $2, true),
+		        set_config('app.actor_sub', $2, true)`,
+		normalizedRole, claims.Subject); err != nil {
 		return fmt.Errorf("bind local rls session variables: %w", err)
 	}
 

@@ -27,6 +27,7 @@ type Advocate struct {
 	LskPractisingStatus string      `json:"lsk_practising_status"`
 	IsVipPublicFigure   bool        `json:"is_vip_public_figure"`
 	LastLskSyncAt       time.Time   `json:"last_lsk_sync_at"`
+	IsDemo              bool        `json:"is_demo"`
 }
 
 type AdvocateSanction struct {
@@ -42,6 +43,23 @@ type AdvocateSanction struct {
 	CreatedAt             time.Time   `json:"created_at"`
 }
 
+type AiJob struct {
+	JobID       uuid.UUID   `json:"job_id"`
+	Kind        string      `json:"kind"`
+	Status      string      `json:"status"`
+	SubmittedBy string      `json:"submitted_by"`
+	FailureCode pgtype.Text `json:"failure_code"`
+	ResultJson  []byte      `json:"result_json"`
+	CreatedAt   time.Time   `json:"created_at"`
+	CompletedAt *time.Time  `json:"completed_at"`
+}
+
+type AiProcessedCompletion struct {
+	CompletionID string    `json:"completion_id"`
+	JobID        uuid.UUID `json:"job_id"`
+	ProcessedAt  time.Time `json:"processed_at"`
+}
+
 type AuditMerkleLog struct {
 	SeqID                 int64       `json:"seq_id"`
 	ActorSub              string      `json:"actor_sub"`
@@ -54,6 +72,19 @@ type AuditMerkleLog struct {
 	PrevEntryHash         string      `json:"prev_entry_hash"`
 	EntryHash             string      `json:"entry_hash"`
 	OccurredAt            time.Time   `json:"occurred_at"`
+}
+
+type CaseApproval struct {
+	ApprovalID        uuid.UUID   `json:"approval_id"`
+	ComplaintID       uuid.UUID   `json:"complaint_id"`
+	MakerSub          string      `json:"maker_sub"`
+	CheckerSub        pgtype.Text `json:"checker_sub"`
+	TargetDisposition string      `json:"target_disposition"`
+	RequiredRole      string      `json:"required_role"`
+	RequiredAcr       string      `json:"required_acr"`
+	Decision          string      `json:"decision"`
+	DecidedAt         *time.Time  `json:"decided_at"`
+	CreatedAt         time.Time   `json:"created_at"`
 }
 
 type CogsRequest struct {
@@ -71,6 +102,7 @@ type CogsRequest struct {
 	IssuedAt           *time.Time      `json:"issued_at"`
 	ExpiresAt          *time.Time      `json:"expires_at"`
 	CreatedAt          time.Time       `json:"created_at"`
+	IsDemo             bool            `json:"is_demo"`
 }
 
 type CommissionSittingOrder struct {
@@ -116,6 +148,7 @@ type Complaint struct {
 	ClosedAt                   *time.Time      `json:"closed_at"`
 	CreatedAt                  time.Time       `json:"created_at"`
 	UpdatedAt                  time.Time       `json:"updated_at"`
+	IsDemo                     bool            `json:"is_demo"`
 }
 
 type ComplaintAllegation struct {
@@ -131,6 +164,7 @@ type ComplaintAllegation struct {
 	RespondentReplyText   pgtype.Text         `json:"respondent_reply_text"`
 	OutcomeStatus         string              `json:"outcome_status"`
 	CreatedAt             time.Time           `json:"created_at"`
+	IsDemo                bool                `json:"is_demo"`
 }
 
 type EvidenceObject struct {
@@ -155,28 +189,42 @@ type EvidenceObject struct {
 	OcrBoundingBoxes           []byte        `json:"ocr_bounding_boxes"`
 	UploadedBySub              string        `json:"uploaded_by_sub"`
 	CreatedAt                  time.Time     `json:"created_at"`
+	IsDemo                     bool          `json:"is_demo"`
 }
 
 type HelpForm struct {
-	HelpFormID                 uuid.UUID           `json:"help_form_id"`
-	IntakeChannel              string              `json:"intake_channel"`
-	OfficeRegionID             string              `json:"office_region_id"`
-	CountyCode                 pgtype.Int4         `json:"county_code"`
-	HudumaCentreCode           pgtype.Text         `json:"huduma_centre_code"`
-	ComplainantIDHash          string              `json:"complainant_id_hash"`
-	ComplainantPiiEnc          []byte              `json:"complainant_pii_enc"`
-	IsWhistleblowerProtected   bool                `json:"is_whistleblower_protected"`
-	WhistleblowerToken         pgtype.Text         `json:"whistleblower_token"`
-	IsPauperisWaiverApproved   bool                `json:"is_pauperis_waiver_approved"`
-	EcitizenWaiverVoucher      pgtype.Text         `json:"ecitizen_waiver_voucher"`
-	IsVexatiousFlagged         bool                `json:"is_vexatious_flagged"`
-	CrisisFlag                 string              `json:"crisis_flag"`
-	NarrativeText              string              `json:"narrative_text"`
-	NarrativeLanguage          string              `json:"narrative_language"`
-	NarrativeEmbedding         *pgvector_go.Vector `json:"narrative_embedding"`
-	CitizenReadbackConfirmedAt *time.Time          `json:"citizen_readback_confirmed_at"`
-	ConvertedToComplaint       bool                `json:"converted_to_complaint"`
-	CreatedAt                  time.Time           `json:"created_at"`
+	HelpFormID                  uuid.UUID           `json:"help_form_id"`
+	IntakeChannel               string              `json:"intake_channel"`
+	OfficeRegionID              string              `json:"office_region_id"`
+	CountyCode                  pgtype.Int4         `json:"county_code"`
+	HudumaCentreCode            pgtype.Text         `json:"huduma_centre_code"`
+	ComplainantIDHash           string              `json:"complainant_id_hash"`
+	ComplainantPiiEnc           []byte              `json:"complainant_pii_enc"`
+	IsWhistleblowerProtected    bool                `json:"is_whistleblower_protected"`
+	WhistleblowerToken          pgtype.Text         `json:"whistleblower_token"`
+	IsPauperisWaiverApproved    bool                `json:"is_pauperis_waiver_approved"`
+	EcitizenWaiverVoucher       pgtype.Text         `json:"ecitizen_waiver_voucher"`
+	IsVexatiousFlagged          bool                `json:"is_vexatious_flagged"`
+	CrisisFlag                  string              `json:"crisis_flag"`
+	NarrativeText               string              `json:"narrative_text"`
+	NarrativeLanguage           string              `json:"narrative_language"`
+	NarrativeEmbedding          *pgvector_go.Vector `json:"narrative_embedding"`
+	CitizenReadbackConfirmedAt  *time.Time          `json:"citizen_readback_confirmed_at"`
+	ConvertedToComplaint        bool                `json:"converted_to_complaint"`
+	CreatedAt                   time.Time           `json:"created_at"`
+	ComplainantPepperKeyVersion int16               `json:"complainant_pepper_key_version"`
+	IsDemo                      bool                `json:"is_demo"`
+}
+
+type IdempotencyKey struct {
+	ActorSub       string      `json:"actor_sub"`
+	Key            string      `json:"key"`
+	RequestSha256  string      `json:"request_sha256"`
+	Status         string      `json:"status"`
+	ResponseStatus pgtype.Int4 `json:"response_status"`
+	ResponseJson   []byte      `json:"response_json"`
+	CreatedAt      time.Time   `json:"created_at"`
+	ExpiresAt      time.Time   `json:"expires_at"`
 }
 
 type IhadrMediationNote struct {
@@ -188,6 +236,7 @@ type IhadrMediationNote struct {
 	SettlementOfferKes       decimal.NullDecimal `json:"settlement_offer_kes"`
 	SessionOutcome           string              `json:"session_outcome"`
 	CreatedAt                time.Time           `json:"created_at"`
+	IsDemo                   bool                `json:"is_demo"`
 }
 
 type KenyaCounty struct {
@@ -248,6 +297,18 @@ type OfficerConflictRegistry struct {
 	DeclaredAt     time.Time     `json:"declared_at"`
 }
 
+type Outbox struct {
+	OutboxID      uuid.UUID   `json:"outbox_id"`
+	AggregateID   uuid.UUID   `json:"aggregate_id"`
+	Kind          string      `json:"kind"`
+	PayloadJson   []byte      `json:"payload_json"`
+	Attempts      int32       `json:"attempts"`
+	LastError     pgtype.Text `json:"last_error"`
+	NextAttemptAt time.Time   `json:"next_attempt_at"`
+	CreatedAt     time.Time   `json:"created_at"`
+	PublishedAt   *time.Time  `json:"published_at"`
+}
+
 type OutreachEvent struct {
 	OutreachID      uuid.UUID   `json:"outreach_id"`
 	InstitutionName string      `json:"institution_name"`
@@ -271,6 +332,7 @@ type RecoveryLedgerEntry struct {
 	ComplainantConfirmedAt *time.Time          `json:"complainant_confirmed_at"`
 	RecordedBySub          string              `json:"recorded_by_sub"`
 	CreatedAt              time.Time           `json:"created_at"`
+	IsDemo                 bool                `json:"is_demo"`
 }
 
 type StaffOfficer struct {

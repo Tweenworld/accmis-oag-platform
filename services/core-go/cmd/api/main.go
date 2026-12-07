@@ -13,6 +13,9 @@ import (
 	"syscall"
 	"time"
 
+	appconfig "accmis-oag-platform/core-go/internal/config"
+	"accmis-oag-platform/core-go/internal/identity"
+	"accmis-oag-platform/core-go/internal/scorecard"
 	httptransport "accmis-oag-platform/core-go/internal/transport/http"
 	"accmis-oag-platform/core-go/internal/vaultconn"
 	"accmis-oag-platform/core-go/internal/vaultpb"
@@ -74,6 +77,13 @@ func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	// Demo surfaces (personas, seeded certificates) must never exist on a production
+	// deployment. Fail before opening any connection so the misconfiguration is obvious.
+	if err := appconfig.EnforceDemoGuards(os.Getenv("ENV"), os.Getenv); err != nil {
+		logger.Error("startup guard failed", "err", err)
+		os.Exit(1)
+	}
 
 	dbURL := os.Getenv("DATABASE_URL")
 	if dbURL == "" {
@@ -160,7 +170,17 @@ func main() {
 		"KeycloakBearer": {Type: "http", Scheme: "bearer", BearerFormat: "JWT"},
 	}
 	api := humachi.New(router, config)
+	hasher, err := identity.NewComplainantHasherFromEnv(appconfig.IsProduction(os.Getenv("ENV")))
+	if err != nil {
+		logger.Error("complainant identity hasher", "err", err)
+		os.Exit(1)
+	}
+	go scorecard.Run(ctx, pool, 5*time.Minute, 30*time.Second)
+
 	httptransport.RegisterRoutes(api, pool, auth)
+	httptransport.RegisterIntakeRoutes(api, pool, hasher)
+	httptransport.RegisterPublicVerifyRoutes(api, pool, vaultClient)
+	httptransport.RegisterExecutiveRoutes(api, pool, vaultClient)
 	httptransport.RegisterVaultRoutes(api, pool, vaultClient, temporalClient, auth)
 
 	srv := &http.Server{
