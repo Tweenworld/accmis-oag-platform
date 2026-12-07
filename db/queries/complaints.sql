@@ -19,11 +19,17 @@ INSERT INTO help_forms (
     narrative_embedding,
     citizen_readback_confirmed_at,
     complainant_pepper_key_version,
-    is_demo
+    is_demo,
+    submitted_by_sub,
+    captured_at,
+    captured_by_claimed
 ) VALUES (
     $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
     sqlc.arg(complainant_pepper_key_version)::smallint,
-    sqlc.arg(is_demo)::boolean
+    sqlc.arg(is_demo)::boolean,
+    sqlc.narg(submitted_by_sub)::varchar,
+    sqlc.narg(captured_at)::timestamptz,
+    sqlc.narg(captured_by_claimed)::varchar
 )
 RETURNING *;
 
@@ -129,7 +135,8 @@ INSERT INTO complaints (
     parallel_police_ob,
     parallel_civil_suit,
     legacy_qr_barcode,
-    is_demo
+    is_demo,
+    tracking_key_version
 ) VALUES (
     sqlc.arg(acc_ref_number),
     sqlc.arg(help_form_id),
@@ -148,7 +155,8 @@ INSERT INTO complaints (
     sqlc.narg(parallel_police_ob),
     sqlc.narg(parallel_civil_suit),
     sqlc.narg(legacy_qr_barcode),
-    sqlc.arg(is_demo)::boolean
+    sqlc.arg(is_demo)::boolean,
+    sqlc.arg(tracking_key_version)::smallint
 )
 RETURNING *;
 

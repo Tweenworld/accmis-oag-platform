@@ -106,6 +106,7 @@ codegen-sqlc: ## Generate type-safe Go queries from db/queries/*.sql via sqlc
 	sed 's/PRIMARY KEY (rule_code, valid_period WITHOUT OVERLAPS)/PRIMARY KEY (rule_code, valid_period)/g' db/migrations/001_init_schema.sql > db/sqlc_schema/001_schema.sql
 	cp db/migrations/002_quarterly_views.sql db/sqlc_schema/002_views.sql
 	cp db/migrations/006_e2e_wiring.sql db/sqlc_schema/006_e2e_wiring.sql
+	cp db/migrations/007_slice1_hardening.sql db/sqlc_schema/007_slice1_hardening.sql
 	@echo "==> Generating sqlc Go data access layer..."
 	cd services/core-go && sqlc generate
 
@@ -122,6 +123,9 @@ codegen-proto: ## Generate Go & Rust gRPC stubs from contracts/proto/vault.proto
 codegen-openapi: ## Generate TypeScript SDK types for Next.js 16 from contracts/openapi/accmis-v1.yaml
 	@echo "==> Generating TypeScript client types from OpenAPI 3.1 spec..."
 	cd web-portal && npx openapi-typescript ../contracts/openapi/accmis-v1.yaml -o src/types/generated/accmis-api.d.ts
+
+check-contract: codegen-openapi ## Verify generated OpenAPI TypeScript types match committed output
+	git diff --exit-code web-portal/src/types/generated/accmis-api.d.ts
 
 # 4. STATIC ANALYSIS, SUPPLY-CHAIN & SECURITY LINTING
 

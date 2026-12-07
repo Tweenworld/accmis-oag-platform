@@ -163,3 +163,106 @@ SELECT
     total_claimed_kes
 FROM v_soppec_category_breakdown
 ORDER BY allegation_count DESC, soppec_code ASC;
+
+-- =============================================================================
+-- SLICE 1 TASK B: SECTION 53 SERVICE OF NOTICE + CORRECTION
+-- =============================================================================
+-- name: GetComplaintForS53Service :one
+SELECT
+    complaint_id,
+    acc_ref_number,
+    current_state,
+    created_at,
+    s53_notice_served_at,
+    s53_service_method,
+    s53_service_proof_ref,
+    s53_service_recorded_by,
+    s53_service_recorded_at,
+    s53_response_days,
+    s53_response_deadline_at
+FROM complaints
+WHERE complaint_id = sqlc.arg(complaint_id)::uuid
+FOR UPDATE;
+
+-- name: GetS53ResponseWindowDays :one
+SELECT COALESCE(
+    (
+        SELECT (rule_value->>'days')::int
+        FROM statutory_rules_bitemporal
+        WHERE rule_code = 'S53_RESPONSE_WINDOW_DAYS'
+          AND valid_period @> CURRENT_DATE
+        LIMIT 1
+    ),
+    14
+)::int AS days;
+
+-- name: RecordSection53ServiceDetails :one
+UPDATE complaints
+SET s53_notice_served_at = sqlc.arg(served_at)::timestamptz,
+    s53_service_method = sqlc.arg(service_method)::varchar,
+    s53_service_proof_ref = sqlc.arg(proof_reference)::varchar,
+    s53_service_recorded_by = sqlc.arg(recorded_by)::varchar,
+    s53_service_recorded_at = NOW(),
+    s53_response_days = sqlc.arg(response_days)::int,
+    updated_at = NOW()
+WHERE complaint_id = sqlc.arg(complaint_id)::uuid
+  AND s53_notice_served_at IS NULL
+RETURNING
+    complaint_id,
+    acc_ref_number,
+    s53_notice_served_at,
+    s53_service_method,
+    s53_service_proof_ref,
+    s53_service_recorded_by,
+    s53_service_recorded_at,
+    s53_response_days,
+    s53_response_deadline_at;
+
+-- name: CorrectSection53ServiceDetails :one
+UPDATE complaints
+SET s53_notice_served_at = sqlc.arg(served_at)::timestamptz,
+    s53_service_method = sqlc.arg(service_method)::varchar,
+    s53_service_proof_ref = sqlc.arg(proof_reference)::varchar,
+    s53_service_recorded_by = sqlc.arg(recorded_by)::varchar,
+    s53_service_recorded_at = NOW(),
+    s53_response_days = sqlc.arg(response_days)::int,
+    updated_at = NOW()
+WHERE complaint_id = sqlc.arg(complaint_id)::uuid
+  AND s53_notice_served_at IS NOT NULL
+RETURNING
+    complaint_id,
+    acc_ref_number,
+    s53_notice_served_at,
+    s53_service_method,
+    s53_service_proof_ref,
+    s53_service_recorded_by,
+    s53_service_recorded_at,
+    s53_response_days,
+    s53_response_deadline_at;
+
+-- =============================================================================
+-- SLICE 1 TASK C: PUBLIC CASE TRACKER
+-- =============================================================================
+-- name: GetComplaintForPublicTracker :one
+SELECT
+    complaint_id,
+    acc_ref_number,
+    current_state,
+    updated_at,
+    created_at,
+    tracking_key_version,
+    is_demo
+FROM complaints
+WHERE acc_ref_number = sqlc.arg(acc_ref_number)::varchar;
+
+-- =============================================================================
+-- SLICE 1 TASK D: CONCURRENT OUTBOX CLAIMING (FOR UPDATE SKIP LOCKED)
+-- =============================================================================
+-- name: ClaimPendingOutboxEvents :many
+SELECT *
+FROM outbox
+WHERE published_at IS NULL
+  AND next_attempt_at <= NOW()
+ORDER BY created_at ASC
+LIMIT sqlc.arg(batch_size)::int
+FOR UPDATE SKIP LOCKED;

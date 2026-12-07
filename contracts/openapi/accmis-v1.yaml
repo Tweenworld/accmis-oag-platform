@@ -159,11 +159,11 @@ components:
 
     HelpFormIntakeRequest:
       type: object
-      required: [intake_channel, county_code, complainant_id_hash, complainant_pii_enc_b64, narrative_text, narrative_language]
+      required: [county_code, narrative_text]
       properties:
         intake_channel:
           type: string
-          enum: [ECITIZEN, WALK_IN, VOICE_KIOSK, EMAIL, USSD, SUA_SPONTE]
+          description: Ignored by server; channel is derived from verified token claims.
         county_code:
           type: integer
           minimum: 1
@@ -171,23 +171,30 @@ components:
         office_region_id:
           type: string
           default: NAIROBI_HQ
-        complainant_id_hash:
-          description: Compatibility field. Storage and quota use the verified bearer token’s issuer-managed complainant_id_hash (64 hexadecimal characters).
+        complainant_id:
           type: string
-          minLength: 64
-          maxLength: 64
-        complainant_pii_enc_b64:
-          type: string
-        is_whistleblower_protected:
-          type: boolean
-          default: false
-        is_pauperis_waiver_approved:
-          type: boolean
-          default: false
+          maxLength: 32
         narrative_text:
           type: string
+          maxLength: 20000
         narrative_language:
           type: string
+          enum: [en, sw, sheng, ksl]
+          default: en
+        incident_date:
+          type: string
+          format: date
+        respondent_advocate_id:
+          type: string
+          format: uuid
+        captured_at:
+          type: string
+          format: date-time
+          description: Unverified client claim for offline capture timestamp.
+        captured_by_claimed:
+          type: string
+          maxLength: 160
+          description: Unverified client claim for offline capture actor.
           enum: [en, sw, sheng, ksl]
         citizen_readback_confirmed_at:
           type: [string, "null"]
@@ -195,22 +202,33 @@ components:
 
     HelpFormIntakeResponse:
       type: object
-      required: [help_form_id, crisis_flag, is_vexatious_flagged, created_at_utc]
+      required: [help_form_id, registration_state, crisis_flag]
       properties:
         help_form_id:
           type: string
           format: uuid
+        complaint_id:
+          type: string
+          format: uuid
+        acc_ref_number:
+          type: string
+        tracking_reference:
+          type: string
+        tracking_code:
+          type: string
+        section53_due_at:
+          type: string
+          format: date-time
+        registration_state:
+          type: string
         crisis_flag:
           type: string
           enum: [NONE, SELF_HARM_ALERT, VIOLENCE_THREAT]
         helpline_number:
-          type: [string, "null"]
-          example: "1199"
-        is_vexatious_flagged:
-          type: boolean
-        created_at_utc:
           type: string
-          format: date-time
+          example: "1199"
+        emergency_message:
+          type: string
 
     EvidenceSealResponse:
       type: object
@@ -836,3 +854,194 @@ paths:
             application/json:
               schema:
                 type: object
+
+  /public/complaints/track:
+    post:
+      summary: Public minimal complaint stage lookup using reference and derived tracking code
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ref, code]
+              properties:
+                ref:
+                  type: string
+                  minLength: 3
+                  maxLength: 64
+                code:
+                  type: string
+                  minLength: 6
+                  maxLength: 32
+      responses:
+        "200":
+          description: Minimal public stage
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [stage, stage_entered_at, next_step, is_demo]
+                properties:
+                  stage:
+                    type: string
+                    enum: [RECEIVED, PRELIMINARY_INQUIRY, IHADR_MEDIATION, TRIBUNAL_PROSECUTION, CLOSED]
+                  stage_entered_at:
+                    type: string
+                    format: date-time
+                  next_step:
+                    type: string
+                  is_demo:
+                    type: boolean
+        "404":
+          description: Invalid reference or tracking code
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "429":
+          description: Rate limit exceeded
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+
+  /workbench/complaints/{complaintId}/record-service:
+    post:
+      summary: Record first confirmed service of Section 53 notice (COUNSEL or SUPERVISOR)
+      security:
+        - KeycloakBearer: []
+      parameters:
+        - name: complaintId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [served_at, service_method, proof_reference]
+              properties:
+                served_at:
+                  type: string
+                  format: date-time
+                service_method:
+                  type: string
+                  enum: [EMAIL, REGISTERED_POST, PERSONAL_SERVICE]
+                proof_reference:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+      responses:
+        "200":
+          description: Service recorded
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [complaint_id, acc_ref_number, served_at, service_method, proof_reference, recorded_by, recorded_at, response_days, section53_due_at]
+                properties:
+                  complaint_id:
+                    type: string
+                    format: uuid
+                  acc_ref_number:
+                    type: string
+                  served_at:
+                    type: string
+                    format: date-time
+                  service_method:
+                    type: string
+                    enum: [EMAIL, REGISTERED_POST, PERSONAL_SERVICE]
+                  proof_reference:
+                    type: string
+                  recorded_by:
+                    type: string
+                  recorded_at:
+                    type: string
+                    format: date-time
+                  response_days:
+                    type: integer
+                  section53_due_at:
+                    type: string
+                    format: date-time
+        "409":
+          description: Service already recorded
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+
+  /workbench/complaints/{complaintId}/correct-service:
+    post:
+      summary: Supervisor MFA correction of recorded Section 53 service details
+      security:
+        - KeycloakBearer: []
+      parameters:
+        - name: complaintId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [served_at, service_method, proof_reference, reason]
+              properties:
+                served_at:
+                  type: string
+                  format: date-time
+                service_method:
+                  type: string
+                  enum: [EMAIL, REGISTERED_POST, PERSONAL_SERVICE]
+                proof_reference:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                reason:
+                  type: string
+                  minLength: 5
+                  maxLength: 500
+      responses:
+        "200":
+          description: Service corrected
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [complaint_id, acc_ref_number, served_at, service_method, proof_reference, recorded_by, recorded_at, response_days, section53_due_at]
+                properties:
+                  complaint_id:
+                    type: string
+                    format: uuid
+                  acc_ref_number:
+                    type: string
+                  served_at:
+                    type: string
+                    format: date-time
+                  service_method:
+                    type: string
+                    enum: [EMAIL, REGISTERED_POST, PERSONAL_SERVICE]
+                  proof_reference:
+                    type: string
+                  recorded_by:
+                    type: string
+                  recorded_at:
+                    type: string
+                    format: date-time
+                  response_days:
+                    type: integer
+                  section53_due_at:
+                    type: string
+                    format: date-time
