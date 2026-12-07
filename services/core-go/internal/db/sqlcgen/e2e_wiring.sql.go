@@ -84,6 +84,49 @@ func (q *Queries) AppendAuditMerkleEntry(ctx context.Context, arg AppendAuditMer
 	return i, err
 }
 
+const claimPendingOutboxEvents = `-- name: ClaimPendingOutboxEvents :many
+SELECT outbox_id, aggregate_id, kind, payload_json, attempts, last_error, next_attempt_at, created_at, published_at
+FROM outbox
+WHERE published_at IS NULL
+  AND next_attempt_at <= NOW()
+ORDER BY created_at ASC
+LIMIT $1::int
+FOR UPDATE SKIP LOCKED
+`
+
+// =============================================================================
+// SLICE 1 TASK D: CONCURRENT OUTBOX CLAIMING (FOR UPDATE SKIP LOCKED)
+// =============================================================================
+func (q *Queries) ClaimPendingOutboxEvents(ctx context.Context, batchSize int32) ([]Outbox, error) {
+	rows, err := q.db.Query(ctx, claimPendingOutboxEvents, batchSize)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Outbox{}
+	for rows.Next() {
+		var i Outbox
+		if err := rows.Scan(
+			&i.OutboxID,
+			&i.AggregateID,
+			&i.Kind,
+			&i.PayloadJson,
+			&i.Attempts,
+			&i.LastError,
+			&i.NextAttemptAt,
+			&i.CreatedAt,
+			&i.PublishedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const completeIdempotencyKey = `-- name: CompleteIdempotencyKey :execrows
 UPDATE idempotency_keys
 SET status = 'COMPLETED',
@@ -111,6 +154,74 @@ func (q *Queries) CompleteIdempotencyKey(ctx context.Context, arg CompleteIdempo
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const correctSection53ServiceDetails = `-- name: CorrectSection53ServiceDetails :one
+UPDATE complaints
+SET s53_notice_served_at = $1::timestamptz,
+    s53_service_method = $2::varchar,
+    s53_service_proof_ref = $3::varchar,
+    s53_service_recorded_by = $4::varchar,
+    s53_service_recorded_at = NOW(),
+    s53_response_days = $5::int,
+    updated_at = NOW()
+WHERE complaint_id = $6::uuid
+  AND s53_notice_served_at IS NOT NULL
+RETURNING
+    complaint_id,
+    acc_ref_number,
+    s53_notice_served_at,
+    s53_service_method,
+    s53_service_proof_ref,
+    s53_service_recorded_by,
+    s53_service_recorded_at,
+    s53_response_days,
+    s53_response_deadline_at
+`
+
+type CorrectSection53ServiceDetailsParams struct {
+	ServedAt       time.Time `json:"served_at"`
+	ServiceMethod  string    `json:"service_method"`
+	ProofReference string    `json:"proof_reference"`
+	RecordedBy     string    `json:"recorded_by"`
+	ResponseDays   int32     `json:"response_days"`
+	ComplaintID    uuid.UUID `json:"complaint_id"`
+}
+
+type CorrectSection53ServiceDetailsRow struct {
+	ComplaintID           uuid.UUID   `json:"complaint_id"`
+	AccRefNumber          string      `json:"acc_ref_number"`
+	S53NoticeServedAt     *time.Time  `json:"s53_notice_served_at"`
+	S53ServiceMethod      pgtype.Text `json:"s53_service_method"`
+	S53ServiceProofRef    pgtype.Text `json:"s53_service_proof_ref"`
+	S53ServiceRecordedBy  pgtype.Text `json:"s53_service_recorded_by"`
+	S53ServiceRecordedAt  *time.Time  `json:"s53_service_recorded_at"`
+	S53ResponseDays       pgtype.Int4 `json:"s53_response_days"`
+	S53ResponseDeadlineAt *time.Time  `json:"s53_response_deadline_at"`
+}
+
+func (q *Queries) CorrectSection53ServiceDetails(ctx context.Context, arg CorrectSection53ServiceDetailsParams) (CorrectSection53ServiceDetailsRow, error) {
+	row := q.db.QueryRow(ctx, correctSection53ServiceDetails,
+		arg.ServedAt,
+		arg.ServiceMethod,
+		arg.ProofReference,
+		arg.RecordedBy,
+		arg.ResponseDays,
+		arg.ComplaintID,
+	)
+	var i CorrectSection53ServiceDetailsRow
+	err := row.Scan(
+		&i.ComplaintID,
+		&i.AccRefNumber,
+		&i.S53NoticeServedAt,
+		&i.S53ServiceMethod,
+		&i.S53ServiceProofRef,
+		&i.S53ServiceRecordedBy,
+		&i.S53ServiceRecordedAt,
+		&i.S53ResponseDays,
+		&i.S53ResponseDeadlineAt,
+	)
+	return i, err
 }
 
 const getCoGSVerificationBySerial = `-- name: GetCoGSVerificationBySerial :one
@@ -173,6 +284,101 @@ func (q *Queries) GetCoGSVerificationBySerial(ctx context.Context, certificateSe
 	return i, err
 }
 
+const getComplaintForPublicTracker = `-- name: GetComplaintForPublicTracker :one
+SELECT
+    complaint_id,
+    acc_ref_number,
+    current_state,
+    updated_at,
+    created_at,
+    tracking_key_version,
+    is_demo
+FROM complaints
+WHERE acc_ref_number = $1::varchar
+`
+
+type GetComplaintForPublicTrackerRow struct {
+	ComplaintID        uuid.UUID `json:"complaint_id"`
+	AccRefNumber       string    `json:"acc_ref_number"`
+	CurrentState       string    `json:"current_state"`
+	UpdatedAt          time.Time `json:"updated_at"`
+	CreatedAt          time.Time `json:"created_at"`
+	TrackingKeyVersion int16     `json:"tracking_key_version"`
+	IsDemo             bool      `json:"is_demo"`
+}
+
+// =============================================================================
+// SLICE 1 TASK C: PUBLIC CASE TRACKER
+// =============================================================================
+func (q *Queries) GetComplaintForPublicTracker(ctx context.Context, accRefNumber string) (GetComplaintForPublicTrackerRow, error) {
+	row := q.db.QueryRow(ctx, getComplaintForPublicTracker, accRefNumber)
+	var i GetComplaintForPublicTrackerRow
+	err := row.Scan(
+		&i.ComplaintID,
+		&i.AccRefNumber,
+		&i.CurrentState,
+		&i.UpdatedAt,
+		&i.CreatedAt,
+		&i.TrackingKeyVersion,
+		&i.IsDemo,
+	)
+	return i, err
+}
+
+const getComplaintForS53Service = `-- name: GetComplaintForS53Service :one
+SELECT
+    complaint_id,
+    acc_ref_number,
+    current_state,
+    created_at,
+    s53_notice_served_at,
+    s53_service_method,
+    s53_service_proof_ref,
+    s53_service_recorded_by,
+    s53_service_recorded_at,
+    s53_response_days,
+    s53_response_deadline_at
+FROM complaints
+WHERE complaint_id = $1::uuid
+FOR UPDATE
+`
+
+type GetComplaintForS53ServiceRow struct {
+	ComplaintID           uuid.UUID   `json:"complaint_id"`
+	AccRefNumber          string      `json:"acc_ref_number"`
+	CurrentState          string      `json:"current_state"`
+	CreatedAt             time.Time   `json:"created_at"`
+	S53NoticeServedAt     *time.Time  `json:"s53_notice_served_at"`
+	S53ServiceMethod      pgtype.Text `json:"s53_service_method"`
+	S53ServiceProofRef    pgtype.Text `json:"s53_service_proof_ref"`
+	S53ServiceRecordedBy  pgtype.Text `json:"s53_service_recorded_by"`
+	S53ServiceRecordedAt  *time.Time  `json:"s53_service_recorded_at"`
+	S53ResponseDays       pgtype.Int4 `json:"s53_response_days"`
+	S53ResponseDeadlineAt *time.Time  `json:"s53_response_deadline_at"`
+}
+
+// =============================================================================
+// SLICE 1 TASK B: SECTION 53 SERVICE OF NOTICE + CORRECTION
+// =============================================================================
+func (q *Queries) GetComplaintForS53Service(ctx context.Context, complaintID uuid.UUID) (GetComplaintForS53ServiceRow, error) {
+	row := q.db.QueryRow(ctx, getComplaintForS53Service, complaintID)
+	var i GetComplaintForS53ServiceRow
+	err := row.Scan(
+		&i.ComplaintID,
+		&i.AccRefNumber,
+		&i.CurrentState,
+		&i.CreatedAt,
+		&i.S53NoticeServedAt,
+		&i.S53ServiceMethod,
+		&i.S53ServiceProofRef,
+		&i.S53ServiceRecordedBy,
+		&i.S53ServiceRecordedAt,
+		&i.S53ResponseDays,
+		&i.S53ResponseDeadlineAt,
+	)
+	return i, err
+}
+
 const getIdempotencyKey = `-- name: GetIdempotencyKey :one
 SELECT actor_sub, key, request_sha256, status, response_status, response_json, created_at, expires_at
 FROM idempotency_keys
@@ -216,6 +422,26 @@ func (q *Queries) GetLastAuditEntryHash(ctx context.Context) (string, error) {
 	var entry_hash string
 	err := row.Scan(&entry_hash)
 	return entry_hash, err
+}
+
+const getS53ResponseWindowDays = `-- name: GetS53ResponseWindowDays :one
+SELECT COALESCE(
+    (
+        SELECT (rule_value->>'days')::int
+        FROM statutory_rules_bitemporal
+        WHERE rule_code = 'S53_RESPONSE_WINDOW_DAYS'
+          AND valid_period @> CURRENT_DATE
+        LIMIT 1
+    ),
+    14
+)::int AS days
+`
+
+func (q *Queries) GetS53ResponseWindowDays(ctx context.Context) (int32, error) {
+	row := q.db.QueryRow(ctx, getS53ResponseWindowDays)
+	var days int32
+	err := row.Scan(&days)
+	return days, err
 }
 
 const insertOutboxEvent = `-- name: InsertOutboxEvent :one
@@ -443,6 +669,74 @@ func (q *Queries) RecordSection53Service(ctx context.Context, arg RecordSection5
 	row := q.db.QueryRow(ctx, recordSection53Service, arg.ServedAt, arg.ComplaintID)
 	var i RecordSection53ServiceRow
 	err := row.Scan(&i.S53NoticeServedAt, &i.S53ResponseDeadlineAt)
+	return i, err
+}
+
+const recordSection53ServiceDetails = `-- name: RecordSection53ServiceDetails :one
+UPDATE complaints
+SET s53_notice_served_at = $1::timestamptz,
+    s53_service_method = $2::varchar,
+    s53_service_proof_ref = $3::varchar,
+    s53_service_recorded_by = $4::varchar,
+    s53_service_recorded_at = NOW(),
+    s53_response_days = $5::int,
+    updated_at = NOW()
+WHERE complaint_id = $6::uuid
+  AND s53_notice_served_at IS NULL
+RETURNING
+    complaint_id,
+    acc_ref_number,
+    s53_notice_served_at,
+    s53_service_method,
+    s53_service_proof_ref,
+    s53_service_recorded_by,
+    s53_service_recorded_at,
+    s53_response_days,
+    s53_response_deadline_at
+`
+
+type RecordSection53ServiceDetailsParams struct {
+	ServedAt       time.Time `json:"served_at"`
+	ServiceMethod  string    `json:"service_method"`
+	ProofReference string    `json:"proof_reference"`
+	RecordedBy     string    `json:"recorded_by"`
+	ResponseDays   int32     `json:"response_days"`
+	ComplaintID    uuid.UUID `json:"complaint_id"`
+}
+
+type RecordSection53ServiceDetailsRow struct {
+	ComplaintID           uuid.UUID   `json:"complaint_id"`
+	AccRefNumber          string      `json:"acc_ref_number"`
+	S53NoticeServedAt     *time.Time  `json:"s53_notice_served_at"`
+	S53ServiceMethod      pgtype.Text `json:"s53_service_method"`
+	S53ServiceProofRef    pgtype.Text `json:"s53_service_proof_ref"`
+	S53ServiceRecordedBy  pgtype.Text `json:"s53_service_recorded_by"`
+	S53ServiceRecordedAt  *time.Time  `json:"s53_service_recorded_at"`
+	S53ResponseDays       pgtype.Int4 `json:"s53_response_days"`
+	S53ResponseDeadlineAt *time.Time  `json:"s53_response_deadline_at"`
+}
+
+func (q *Queries) RecordSection53ServiceDetails(ctx context.Context, arg RecordSection53ServiceDetailsParams) (RecordSection53ServiceDetailsRow, error) {
+	row := q.db.QueryRow(ctx, recordSection53ServiceDetails,
+		arg.ServedAt,
+		arg.ServiceMethod,
+		arg.ProofReference,
+		arg.RecordedBy,
+		arg.ResponseDays,
+		arg.ComplaintID,
+	)
+	var i RecordSection53ServiceDetailsRow
+	err := row.Scan(
+		&i.ComplaintID,
+		&i.AccRefNumber,
+		&i.S53NoticeServedAt,
+		&i.S53ServiceMethod,
+		&i.S53ServiceProofRef,
+		&i.S53ServiceRecordedBy,
+		&i.S53ServiceRecordedAt,
+		&i.S53ResponseDays,
+		&i.S53ResponseDeadlineAt,
+	)
 	return i, err
 }
 

@@ -24,3 +24,8 @@ func (s TemporalStarter) StartSection53(ctx context.Context, workflowID string, 
 	}, workflows.PreliminaryInquiryWorkflow, in)
 	return err
 }
+
+// SignalSection53Service signals PreliminaryInquiryWorkflow with confirmed service details.
+func (s TemporalStarter) SignalSection53Service(ctx context.Context, workflowID string, sig workflows.ServiceRecordedSignal) error {
+	return s.Client.SignalWorkflow(ctx, workflowID, "", workflows.SignalServiceRecorded, sig)
+}

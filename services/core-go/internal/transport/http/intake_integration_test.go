@@ -38,7 +38,11 @@ func intakeTestRouter(t *testing.T) (*chi.Mux, *pgxpool.Pool) {
 	}
 	router := chi.NewMux()
 	api := humachi.New(router, huma.DefaultConfig("test", "1"))
-	RegisterIntakeRoutes(api, pool, hasher)
+	tracker, err := identity.NewTrackingCodeDeriver(identity.DevTrackingCodeKey, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	RegisterIntakeRoutes(api, pool, hasher, tracker, ActorAuth{})
 	return router, pool
 }
 

@@ -38,3 +38,25 @@ func TestTruthyRejectsUnparseableValues(t *testing.T) {
 		}
 	}
 }
+
+func TestEnforceSecretGuards(t *testing.T) {
+	valid := map[string]string{
+		"COMPLAINANT_ID_PEPPER": "a-real-production-pepper-over-16-chars",
+		"TRACKING_CODE_KEY":     "a-real-production-tracking-key-over-32-bytes-long",
+	}
+	if err := EnforceSecretGuards("production", envMap(valid)); err != nil {
+		t.Fatalf("valid production secrets rejected: %v", err)
+	}
+	for _, bad := range []map[string]string{
+		{"COMPLAINANT_ID_PEPPER": "", "TRACKING_CODE_KEY": valid["TRACKING_CODE_KEY"]},
+		{"COMPLAINANT_ID_PEPPER": "short", "TRACKING_CODE_KEY": valid["TRACKING_CODE_KEY"]},
+		{"COMPLAINANT_ID_PEPPER": "accmis-dev-only-pepper-not-for-production", "TRACKING_CODE_KEY": valid["TRACKING_CODE_KEY"]},
+		{"COMPLAINANT_ID_PEPPER": valid["COMPLAINANT_ID_PEPPER"], "TRACKING_CODE_KEY": ""},
+		{"COMPLAINANT_ID_PEPPER": valid["COMPLAINANT_ID_PEPPER"], "TRACKING_CODE_KEY": "too-short"},
+		{"COMPLAINANT_ID_PEPPER": valid["COMPLAINANT_ID_PEPPER"], "TRACKING_CODE_KEY": "accmis-dev-only-tracking-code-key-not-for-prod-32b"},
+	} {
+		if err := EnforceSecretGuards("production", envMap(bad)); err == nil {
+			t.Fatalf("expected EnforceSecretGuards to reject %v", bad)
+		}
+	}
+}

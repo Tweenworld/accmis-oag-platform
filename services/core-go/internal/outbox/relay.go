@@ -16,12 +16,15 @@ import (
 	"accmis-oag-platform/core-go/internal/db/sqlcgen"
 	"accmis-oag-platform/core-go/internal/workflows"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"go.temporal.io/api/serviceerror"
 )
 
 const (
-	KindSection53Workflow = "SECTION53_WORKFLOW"
-	batchSize             = 25
+	KindSection53Workflow        = "SECTION53_WORKFLOW"
+	KindSection53ServiceRecorded = "SECTION53_SERVICE_RECORDED"
+	batchSize                    = 25
 )
 
 // ErrAlreadyStarted is returned by a WorkflowStarter when the workflow id is already in use.
@@ -30,6 +33,7 @@ var ErrAlreadyStarted = errors.New("workflow already started")
 // WorkflowStarter is the slice of the Temporal client the relay needs.
 type WorkflowStarter interface {
 	StartSection53(ctx context.Context, workflowID string, in workflows.PreliminaryInquiryInput) error
+	SignalSection53Service(ctx context.Context, workflowID string, sig workflows.ServiceRecordedSignal) error
 }
 
 // Store is the slice of the generated queries the relay needs.
@@ -56,8 +60,16 @@ func IsAlreadyStarted(err error) bool {
 	return errors.As(err, &started)
 }
 
-// Relay drains the outbox.
+type section53ServicePayload struct {
+	ComplaintID  string `json:"complaint_id"`
+	ServedAt     string `json:"served_at"`
+	ResponseDays int    `json:"response_days"`
+}
+
+// Relay drains the outbox. When Pool is set, DrainOnce claims rows inside a transaction
+// using FOR UPDATE SKIP LOCKED so multiple relay workers never process the same row.
 type Relay struct {
+	Pool    *pgxpool.Pool
 	Store   Store
 	Starter WorkflowStarter
 	Logger  *slog.Logger
@@ -65,8 +77,36 @@ type Relay struct {
 
 // DrainOnce processes one batch and returns how many rows were published.
 func (r *Relay) DrainOnce(ctx context.Context) (int, error) {
-	if r.Store == nil || r.Starter == nil {
+	if r.Starter == nil || (r.Pool == nil && r.Store == nil) {
 		return 0, errors.New("outbox relay is not configured")
+	}
+	if r.Pool != nil {
+		published := 0
+		err := pgx.BeginTxFunc(ctx, r.Pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+			q := sqlcgen.New(tx)
+			rows, err := q.ClaimPendingOutboxEvents(ctx, batchSize)
+			if err != nil {
+				return fmt.Errorf("claim pending outbox events: %w", err)
+			}
+			for _, row := range rows {
+				if err := r.publish(ctx, row); err != nil {
+					r.logger().Warn("outbox publish failed", "outbox_id", row.OutboxID, "kind", row.Kind, "attempts", row.Attempts+1, "err", err)
+					if markErr := q.MarkOutboxAttemptFailed(ctx, sqlcgen.MarkOutboxAttemptFailedParams{
+						LastError: err.Error(),
+						OutboxID:  row.OutboxID,
+					}); markErr != nil {
+						return fmt.Errorf("record outbox failure: %w", markErr)
+					}
+					continue
+				}
+				if err := q.MarkOutboxPublished(ctx, row.OutboxID); err != nil {
+					return fmt.Errorf("mark outbox published: %w", err)
+				}
+				published++
+			}
+			return nil
+		})
+		return published, err
 	}
 	rows, err := r.Store.ListPendingOutboxEvents(ctx, batchSize)
 	if err != nil {
@@ -111,6 +151,22 @@ func (r *Relay) publish(ctx context.Context, row sqlcgen.Outbox) error {
 			return nil
 		}
 		return err
+	case KindSection53ServiceRecorded:
+		var p section53ServicePayload
+		if err := json.Unmarshal(row.PayloadJson, &p); err != nil {
+			return fmt.Errorf("decode service payload: %w", err)
+		}
+		if p.ComplaintID != row.AggregateID.String() {
+			return errors.New("service payload complaint_id does not match aggregate_id")
+		}
+		servedAt, err := time.Parse(time.RFC3339, p.ServedAt)
+		if err != nil {
+			return fmt.Errorf("parse served_at: %w", err)
+		}
+		return r.Starter.SignalSection53Service(ctx, WorkflowID(row.AggregateID), workflows.ServiceRecordedSignal{
+			ServedAt:     servedAt.UTC(),
+			ResponseDays: p.ResponseDays,
+		})
 	default:
 		return fmt.Errorf("unknown outbox kind %q", row.Kind)
 	}

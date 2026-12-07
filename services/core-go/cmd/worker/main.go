@@ -81,6 +81,10 @@ func main() {
 		logger.Error("startup guard failed", "err", err)
 		os.Exit(1)
 	}
+	if err := config.EnforceSecretGuards(os.Getenv("ENV"), os.Getenv); err != nil {
+		logger.Error("startup secret guard failed", "err", err)
+		os.Exit(1)
+	}
 
 	dbURL := os.Getenv("DATABASE_URL")
 	if dbURL == "" {
@@ -217,7 +221,7 @@ func main() {
 	}
 
 	// Starts each committed complaint's Section 53 clock (deterministic id s53-<complaint_id>).
-	relay := &outbox.Relay{Store: sqlcgen.New(pool), Starter: outbox.TemporalStarter{Client: temporalClient}, Logger: logger}
+	relay := &outbox.Relay{Pool: pool, Store: sqlcgen.New(pool), Starter: outbox.TemporalStarter{Client: temporalClient}, Logger: logger}
 	go relay.Run(ctx, 2*time.Second)
 	logger.Info("accmis-core-go-worker running", "queue", workflows.TaskQueueStatutoryHighPriority)
 

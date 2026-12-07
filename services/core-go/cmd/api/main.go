@@ -84,6 +84,10 @@ func main() {
 		logger.Error("startup guard failed", "err", err)
 		os.Exit(1)
 	}
+	if err := appconfig.EnforceSecretGuards(os.Getenv("ENV"), os.Getenv); err != nil {
+		logger.Error("startup secret guard failed", "err", err)
+		os.Exit(1)
+	}
 
 	dbURL := os.Getenv("DATABASE_URL")
 	if dbURL == "" {
@@ -175,13 +179,20 @@ func main() {
 		logger.Error("complainant identity hasher", "err", err)
 		os.Exit(1)
 	}
+	tracker, err := identity.NewTrackingCodeDeriverFromEnv(appconfig.IsProduction(os.Getenv("ENV")))
+	if err != nil {
+		logger.Error("tracking code deriver", "err", err)
+		os.Exit(1)
+	}
 	go scorecard.Run(ctx, pool, 5*time.Minute, 30*time.Second)
 
 	httptransport.RegisterRoutes(api, pool, auth)
-	httptransport.RegisterIntakeRoutes(api, pool, hasher)
+	httptransport.RegisterIntakeRoutes(api, pool, hasher, tracker, auth)
 	httptransport.RegisterPublicVerifyRoutes(api, pool, vaultClient)
+	httptransport.RegisterPublicTrackerRoutes(api, pool, tracker)
 	httptransport.RegisterExecutiveRoutes(api, pool, vaultClient)
 	httptransport.RegisterVaultRoutes(api, pool, vaultClient, temporalClient, auth)
+	httptransport.RegisterSection53ServiceRoutes(api, pool, auth)
 
 	srv := &http.Server{
 		Addr:              envOr("HTTP_LISTEN_ADDR", "0.0.0.0:8081"),

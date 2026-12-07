@@ -54,6 +54,10 @@ func (f *fakeStarter) StartSection53(_ context.Context, id string, in workflows.
 	return nil
 }
 
+func (f *fakeStarter) SignalSection53Service(_ context.Context, _ string, _ workflows.ServiceRecordedSignal) error {
+	return nil
+}
+
 func section53Row(t *testing.T) sqlcgen.Outbox {
 	t.Helper()
 	complaintID := uuid.New()

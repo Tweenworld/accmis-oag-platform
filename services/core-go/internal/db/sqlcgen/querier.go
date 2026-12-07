@@ -16,8 +16,13 @@ type Querier interface {
 	// Idempotently appends NO_ACC_RESPONSE when 14-day Section 53 deadline expires
 	AppendSection53ContemptCount(ctx context.Context, complaintID uuid.UUID) (ComplaintAllegation, error)
 	ApproveCoGSRequest(ctx context.Context, arg ApproveCoGSRequestParams) (CogsRequest, error)
+	// =============================================================================
+	// SLICE 1 TASK D: CONCURRENT OUTBOX CLAIMING (FOR UPDATE SKIP LOCKED)
+	// =============================================================================
+	ClaimPendingOutboxEvents(ctx context.Context, batchSize int32) ([]Outbox, error)
 	ClaimUnsignedCoGS(ctx context.Context, arg ClaimUnsignedCoGSParams) (CogsRequest, error)
 	CompleteIdempotencyKey(ctx context.Context, arg CompleteIdempotencyKeyParams) (int64, error)
+	CorrectSection53ServiceDetails(ctx context.Context, arg CorrectSection53ServiceDetailsParams) (CorrectSection53ServiceDetailsRow, error)
 	CountRecentHelpFormsByIdentity(ctx context.Context, complainantIDHash string) (int64, error)
 	// ACCMIS TYPE-SAFE SQLC QUERIES — CORE INTAKE, TRIAGE, WORKBENCH & SCORECARD
 	// Compiled by sqlc v1.31.1 against PostgreSQL 18.7 (001_init_schema.sql)
@@ -36,6 +41,14 @@ type Querier interface {
 	GetCoGSVerificationBySerial(ctx context.Context, certificateSerial string) (GetCoGSVerificationBySerialRow, error)
 	GetComplaintByAccRef(ctx context.Context, accRefNumber string) (Complaint, error)
 	GetComplaintByID(ctx context.Context, complaintID uuid.UUID) (Complaint, error)
+	// =============================================================================
+	// SLICE 1 TASK C: PUBLIC CASE TRACKER
+	// =============================================================================
+	GetComplaintForPublicTracker(ctx context.Context, accRefNumber string) (GetComplaintForPublicTrackerRow, error)
+	// =============================================================================
+	// SLICE 1 TASK B: SECTION 53 SERVICE OF NOTICE + CORRECTION
+	// =============================================================================
+	GetComplaintForS53Service(ctx context.Context, complaintID uuid.UUID) (GetComplaintForS53ServiceRow, error)
 	GetHelpFormByID(ctx context.Context, helpFormID uuid.UUID) (HelpForm, error)
 	GetIdempotencyKey(ctx context.Context, arg GetIdempotencyKeyParams) (IdempotencyKey, error)
 	// =============================================================================
@@ -46,6 +59,7 @@ type Querier interface {
 	// Explicit columns: avg_citizen_csat_score is NULL until the first CSAT reply and is
 	// not part of the published 16-field scorecard, so it is not selected here.
 	GetQuarterlyAccScorecard(ctx context.Context) (GetQuarterlyAccScorecardRow, error)
+	GetS53ResponseWindowDays(ctx context.Context) (int32, error)
 	InsertAuditMerkleLog(ctx context.Context, arg InsertAuditMerkleLogParams) (AuditMerkleLog, error)
 	InsertCoGSRequest(ctx context.Context, arg InsertCoGSRequestParams) (CogsRequest, error)
 	InsertComplaintAllegation(ctx context.Context, arg InsertComplaintAllegationParams) (ComplaintAllegation, error)
@@ -79,6 +93,7 @@ type Querier interface {
 	PrepareManuallyApprovedCoGS(ctx context.Context, arg PrepareManuallyApprovedCoGSParams) (int64, error)
 	// First confirmed service wins; later channel confirmations never move the deadline.
 	RecordSection53Service(ctx context.Context, arg RecordSection53ServiceParams) (RecordSection53ServiceRow, error)
+	RecordSection53ServiceDetails(ctx context.Context, arg RecordSection53ServiceDetailsParams) (RecordSection53ServiceDetailsRow, error)
 	RegisterComplaintFromHelpForm(ctx context.Context, arg RegisterComplaintFromHelpFormParams) (Complaint, error)
 	// Bilingual trigram fuzzy search across name, law firm, town & building
 	// Pair with SET LOCAL pg_trgm.word_similarity_threshold = 0.30 in the calling transaction.

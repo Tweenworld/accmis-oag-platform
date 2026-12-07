@@ -149,6 +149,12 @@ type Complaint struct {
 	CreatedAt                  time.Time       `json:"created_at"`
 	UpdatedAt                  time.Time       `json:"updated_at"`
 	IsDemo                     bool            `json:"is_demo"`
+	S53ServiceMethod           pgtype.Text     `json:"s53_service_method"`
+	S53ServiceProofRef         pgtype.Text     `json:"s53_service_proof_ref"`
+	S53ServiceRecordedBy       pgtype.Text     `json:"s53_service_recorded_by"`
+	S53ServiceRecordedAt       *time.Time      `json:"s53_service_recorded_at"`
+	S53ResponseDays            pgtype.Int4     `json:"s53_response_days"`
+	TrackingKeyVersion         int16           `json:"tracking_key_version"`
 }
 
 type ComplaintAllegation struct {
@@ -214,6 +220,9 @@ type HelpForm struct {
 	CreatedAt                   time.Time           `json:"created_at"`
 	ComplainantPepperKeyVersion int16               `json:"complainant_pepper_key_version"`
 	IsDemo                      bool                `json:"is_demo"`
+	SubmittedBySub              pgtype.Text         `json:"submitted_by_sub"`
+	CapturedAt                  *time.Time          `json:"captured_at"`
+	CapturedByClaimed           pgtype.Text         `json:"captured_by_claimed"`
 }
 
 type IdempotencyKey struct {

@@ -54,3 +54,20 @@ func EnforceDemoGuards(env string, getenv func(string) string) error {
 	}
 	return fmt.Errorf("refusing to start with ENV=production while demo flags are enabled: %s", strings.Join(offending, ", "))
 }
+
+// EnforceSecretGuards refuses to start a production process if COMPLAINANT_ID_PEPPER
+// or TRACKING_CODE_KEY is missing, too short, or set to a known development value.
+func EnforceSecretGuards(env string, getenv func(string) string) error {
+	if getenv == nil || !IsProduction(env) {
+		return nil
+	}
+	pepper := strings.TrimSpace(getenv("COMPLAINANT_ID_PEPPER"))
+	if len(pepper) < 16 || pepper == "accmis-dev-only-pepper-not-for-production" {
+		return fmt.Errorf("refusing to start with ENV=production: COMPLAINANT_ID_PEPPER is missing, too short, or a development default")
+	}
+	trackingKey := strings.TrimSpace(getenv("TRACKING_CODE_KEY"))
+	if len(trackingKey) < 32 || trackingKey == "accmis-dev-only-tracking-code-key-not-for-prod-32b" {
+		return fmt.Errorf("refusing to start with ENV=production: TRACKING_CODE_KEY is missing, shorter than 32 bytes, or a development default")
+	}
+	return nil
+}

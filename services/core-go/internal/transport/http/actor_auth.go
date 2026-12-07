@@ -89,6 +89,51 @@ func (auth ActorAuth) requireActor(api huma.API, requireRole bool) func(huma.Con
 	}
 }
 
+// optionalActor validates a Bearer token when Authorization is present (failing closed on
+// invalid tokens) and allows unauthenticated requests to proceed without an actor.
+func (auth ActorAuth) optionalActor(api huma.API) func(huma.Context, func(huma.Context)) {
+	return func(ctx huma.Context, next func(huma.Context)) {
+		rawAuth := strings.TrimSpace(ctx.Header("Authorization"))
+		if rawAuth == "" {
+			next(ctx)
+			return
+		}
+		token, ok := bearerToken(rawAuth)
+		if !ok {
+			writeActorUnauthorized(api, ctx)
+			return
+		}
+		verified, err := auth.verifier.Verify(ctx.Context(), token)
+		if err != nil || strings.TrimSpace(verified.Subject) == "" {
+			writeActorUnauthorized(api, ctx)
+			return
+		}
+		var claims struct {
+			Type        string `json:"typ"`
+			ACR         string `json:"acr"`
+			RealmAccess struct {
+				Roles []string `json:"roles"`
+			} `json:"realm_access"`
+		}
+		if err := verified.Claims(&claims); err != nil || claims.Type != "Bearer" {
+			writeActorUnauthorized(api, ctx)
+			return
+		}
+		actor := db.ActorClaims{Subject: verified.Subject, ACR: claims.ACR}
+		for _, role := range claims.RealmAccess.Roles {
+			if !db.IsRLSRole(role) {
+				continue
+			}
+			if actor.Role != "" && actor.Role != role {
+				_ = huma.WriteErr(api, ctx, http.StatusForbidden, "bearer token has multiple ACCMIS roles")
+				return
+			}
+			actor.Role = role
+		}
+		next(huma.WithValue(ctx, actorContextKey{}, actor))
+	}
+}
+
 func bearerToken(value string) (string, bool) {
 	fields := strings.Fields(value)
 	if len(fields) != 2 || !strings.EqualFold(fields[0], "Bearer") {

@@ -89,13 +89,19 @@ INSERT INTO help_forms (
     narrative_embedding,
     citizen_readback_confirmed_at,
     complainant_pepper_key_version,
-    is_demo
+    is_demo,
+    submitted_by_sub,
+    captured_at,
+    captured_by_claimed
 ) VALUES (
     $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
     $16::smallint,
-    $17::boolean
+    $17::boolean,
+    $18::varchar,
+    $19::timestamptz,
+    $20::varchar
 )
-RETURNING help_form_id, intake_channel, office_region_id, county_code, huduma_centre_code, complainant_id_hash, complainant_pii_enc, is_whistleblower_protected, whistleblower_token, is_pauperis_waiver_approved, ecitizen_waiver_voucher, is_vexatious_flagged, crisis_flag, narrative_text, narrative_language, narrative_embedding, citizen_readback_confirmed_at, converted_to_complaint, created_at, complainant_pepper_key_version, is_demo
+RETURNING help_form_id, intake_channel, office_region_id, county_code, huduma_centre_code, complainant_id_hash, complainant_pii_enc, is_whistleblower_protected, whistleblower_token, is_pauperis_waiver_approved, ecitizen_waiver_voucher, is_vexatious_flagged, crisis_flag, narrative_text, narrative_language, narrative_embedding, citizen_readback_confirmed_at, converted_to_complaint, created_at, complainant_pepper_key_version, is_demo, submitted_by_sub, captured_at, captured_by_claimed
 `
 
 type CreateHelpFormParams struct {
@@ -116,6 +122,9 @@ type CreateHelpFormParams struct {
 	CitizenReadbackConfirmedAt  *time.Time          `json:"citizen_readback_confirmed_at"`
 	ComplainantPepperKeyVersion int16               `json:"complainant_pepper_key_version"`
 	IsDemo                      bool                `json:"is_demo"`
+	SubmittedBySub              pgtype.Text         `json:"submitted_by_sub"`
+	CapturedAt                  *time.Time          `json:"captured_at"`
+	CapturedByClaimed           pgtype.Text         `json:"captured_by_claimed"`
 }
 
 // ACCMIS TYPE-SAFE SQLC QUERIES — CORE INTAKE, TRIAGE, WORKBENCH & SCORECARD
@@ -139,6 +148,9 @@ func (q *Queries) CreateHelpForm(ctx context.Context, arg CreateHelpFormParams) 
 		arg.CitizenReadbackConfirmedAt,
 		arg.ComplainantPepperKeyVersion,
 		arg.IsDemo,
+		arg.SubmittedBySub,
+		arg.CapturedAt,
+		arg.CapturedByClaimed,
 	)
 	var i HelpForm
 	err := row.Scan(
@@ -163,6 +175,9 @@ func (q *Queries) CreateHelpForm(ctx context.Context, arg CreateHelpFormParams) 
 		&i.CreatedAt,
 		&i.ComplainantPepperKeyVersion,
 		&i.IsDemo,
+		&i.SubmittedBySub,
+		&i.CapturedAt,
+		&i.CapturedByClaimed,
 	)
 	return i, err
 }
@@ -245,7 +260,7 @@ func (q *Queries) FindHybridDuplicateComplaints(ctx context.Context, arg FindHyb
 }
 
 const getComplaintByAccRef = `-- name: GetComplaintByAccRef :one
-SELECT complaint_id, acc_ref_number, help_form_id, primary_advocate_id, assigned_counsel_id, coi_attestation_signed_at, office_region_id, county_code, current_state, security_tier, ethical_wall_panel_subs, incident_date, incident_age_years, fraud_concealment_pleaded, is_limitation_flagged, is_high_distress_case, master_docket_id, cluster_type, reopened_from_complaint_id, estate_representative_id_hash, estate_representative_pii_enc, parallel_police_ob, parallel_civil_suit, legacy_qr_barcode, legal_hold_active, complainant_csat_score, s53_notice_served_at, s53_response_deadline_at, closed_at, created_at, updated_at, is_demo FROM complaints
+SELECT complaint_id, acc_ref_number, help_form_id, primary_advocate_id, assigned_counsel_id, coi_attestation_signed_at, office_region_id, county_code, current_state, security_tier, ethical_wall_panel_subs, incident_date, incident_age_years, fraud_concealment_pleaded, is_limitation_flagged, is_high_distress_case, master_docket_id, cluster_type, reopened_from_complaint_id, estate_representative_id_hash, estate_representative_pii_enc, parallel_police_ob, parallel_civil_suit, legacy_qr_barcode, legal_hold_active, complainant_csat_score, s53_notice_served_at, s53_response_deadline_at, closed_at, created_at, updated_at, is_demo, s53_service_method, s53_service_proof_ref, s53_service_recorded_by, s53_service_recorded_at, s53_response_days, tracking_key_version FROM complaints
 WHERE acc_ref_number = $1
 `
 
@@ -285,12 +300,18 @@ func (q *Queries) GetComplaintByAccRef(ctx context.Context, accRefNumber string)
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.IsDemo,
+		&i.S53ServiceMethod,
+		&i.S53ServiceProofRef,
+		&i.S53ServiceRecordedBy,
+		&i.S53ServiceRecordedAt,
+		&i.S53ResponseDays,
+		&i.TrackingKeyVersion,
 	)
 	return i, err
 }
 
 const getComplaintByID = `-- name: GetComplaintByID :one
-SELECT complaint_id, acc_ref_number, help_form_id, primary_advocate_id, assigned_counsel_id, coi_attestation_signed_at, office_region_id, county_code, current_state, security_tier, ethical_wall_panel_subs, incident_date, incident_age_years, fraud_concealment_pleaded, is_limitation_flagged, is_high_distress_case, master_docket_id, cluster_type, reopened_from_complaint_id, estate_representative_id_hash, estate_representative_pii_enc, parallel_police_ob, parallel_civil_suit, legacy_qr_barcode, legal_hold_active, complainant_csat_score, s53_notice_served_at, s53_response_deadline_at, closed_at, created_at, updated_at, is_demo FROM complaints
+SELECT complaint_id, acc_ref_number, help_form_id, primary_advocate_id, assigned_counsel_id, coi_attestation_signed_at, office_region_id, county_code, current_state, security_tier, ethical_wall_panel_subs, incident_date, incident_age_years, fraud_concealment_pleaded, is_limitation_flagged, is_high_distress_case, master_docket_id, cluster_type, reopened_from_complaint_id, estate_representative_id_hash, estate_representative_pii_enc, parallel_police_ob, parallel_civil_suit, legacy_qr_barcode, legal_hold_active, complainant_csat_score, s53_notice_served_at, s53_response_deadline_at, closed_at, created_at, updated_at, is_demo, s53_service_method, s53_service_proof_ref, s53_service_recorded_by, s53_service_recorded_at, s53_response_days, tracking_key_version FROM complaints
 WHERE complaint_id = $1
 `
 
@@ -330,12 +351,18 @@ func (q *Queries) GetComplaintByID(ctx context.Context, complaintID uuid.UUID) (
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.IsDemo,
+		&i.S53ServiceMethod,
+		&i.S53ServiceProofRef,
+		&i.S53ServiceRecordedBy,
+		&i.S53ServiceRecordedAt,
+		&i.S53ResponseDays,
+		&i.TrackingKeyVersion,
 	)
 	return i, err
 }
 
 const getHelpFormByID = `-- name: GetHelpFormByID :one
-SELECT help_form_id, intake_channel, office_region_id, county_code, huduma_centre_code, complainant_id_hash, complainant_pii_enc, is_whistleblower_protected, whistleblower_token, is_pauperis_waiver_approved, ecitizen_waiver_voucher, is_vexatious_flagged, crisis_flag, narrative_text, narrative_language, narrative_embedding, citizen_readback_confirmed_at, converted_to_complaint, created_at, complainant_pepper_key_version, is_demo FROM help_forms
+SELECT help_form_id, intake_channel, office_region_id, county_code, huduma_centre_code, complainant_id_hash, complainant_pii_enc, is_whistleblower_protected, whistleblower_token, is_pauperis_waiver_approved, ecitizen_waiver_voucher, is_vexatious_flagged, crisis_flag, narrative_text, narrative_language, narrative_embedding, citizen_readback_confirmed_at, converted_to_complaint, created_at, complainant_pepper_key_version, is_demo, submitted_by_sub, captured_at, captured_by_claimed FROM help_forms
 WHERE help_form_id = $1
 `
 
@@ -364,6 +391,9 @@ func (q *Queries) GetHelpFormByID(ctx context.Context, helpFormID uuid.UUID) (He
 		&i.CreatedAt,
 		&i.ComplainantPepperKeyVersion,
 		&i.IsDemo,
+		&i.SubmittedBySub,
+		&i.CapturedAt,
+		&i.CapturedByClaimed,
 	)
 	return i, err
 }
@@ -711,7 +741,8 @@ INSERT INTO complaints (
     parallel_police_ob,
     parallel_civil_suit,
     legacy_qr_barcode,
-    is_demo
+    is_demo,
+    tracking_key_version
 ) VALUES (
     $1,
     $2,
@@ -730,9 +761,10 @@ INSERT INTO complaints (
     $15,
     $16,
     $17,
-    $18::boolean
+    $18::boolean,
+    $19::smallint
 )
-RETURNING complaint_id, acc_ref_number, help_form_id, primary_advocate_id, assigned_counsel_id, coi_attestation_signed_at, office_region_id, county_code, current_state, security_tier, ethical_wall_panel_subs, incident_date, incident_age_years, fraud_concealment_pleaded, is_limitation_flagged, is_high_distress_case, master_docket_id, cluster_type, reopened_from_complaint_id, estate_representative_id_hash, estate_representative_pii_enc, parallel_police_ob, parallel_civil_suit, legacy_qr_barcode, legal_hold_active, complainant_csat_score, s53_notice_served_at, s53_response_deadline_at, closed_at, created_at, updated_at, is_demo
+RETURNING complaint_id, acc_ref_number, help_form_id, primary_advocate_id, assigned_counsel_id, coi_attestation_signed_at, office_region_id, county_code, current_state, security_tier, ethical_wall_panel_subs, incident_date, incident_age_years, fraud_concealment_pleaded, is_limitation_flagged, is_high_distress_case, master_docket_id, cluster_type, reopened_from_complaint_id, estate_representative_id_hash, estate_representative_pii_enc, parallel_police_ob, parallel_civil_suit, legacy_qr_barcode, legal_hold_active, complainant_csat_score, s53_notice_served_at, s53_response_deadline_at, closed_at, created_at, updated_at, is_demo, s53_service_method, s53_service_proof_ref, s53_service_recorded_by, s53_service_recorded_at, s53_response_days, tracking_key_version
 `
 
 type RegisterComplaintFromHelpFormParams struct {
@@ -754,6 +786,7 @@ type RegisterComplaintFromHelpFormParams struct {
 	ParallelCivilSuit       pgtype.Text     `json:"parallel_civil_suit"`
 	LegacyQrBarcode         pgtype.Text     `json:"legacy_qr_barcode"`
 	IsDemo                  bool            `json:"is_demo"`
+	TrackingKeyVersion      int16           `json:"tracking_key_version"`
 }
 
 func (q *Queries) RegisterComplaintFromHelpForm(ctx context.Context, arg RegisterComplaintFromHelpFormParams) (Complaint, error) {
@@ -776,6 +809,7 @@ func (q *Queries) RegisterComplaintFromHelpForm(ctx context.Context, arg Registe
 		arg.ParallelCivilSuit,
 		arg.LegacyQrBarcode,
 		arg.IsDemo,
+		arg.TrackingKeyVersion,
 	)
 	var i Complaint
 	err := row.Scan(
@@ -811,6 +845,12 @@ func (q *Queries) RegisterComplaintFromHelpForm(ctx context.Context, arg Registe
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.IsDemo,
+		&i.S53ServiceMethod,
+		&i.S53ServiceProofRef,
+		&i.S53ServiceRecordedBy,
+		&i.S53ServiceRecordedAt,
+		&i.S53ResponseDays,
+		&i.TrackingKeyVersion,
 	)
 	return i, err
 }
@@ -970,7 +1010,7 @@ SET coi_attestation_signed_at = NOW(),
     updated_at = NOW()
 WHERE complaint_id = $1
   AND assigned_counsel_id = $2
-RETURNING complaint_id, acc_ref_number, help_form_id, primary_advocate_id, assigned_counsel_id, coi_attestation_signed_at, office_region_id, county_code, current_state, security_tier, ethical_wall_panel_subs, incident_date, incident_age_years, fraud_concealment_pleaded, is_limitation_flagged, is_high_distress_case, master_docket_id, cluster_type, reopened_from_complaint_id, estate_representative_id_hash, estate_representative_pii_enc, parallel_police_ob, parallel_civil_suit, legacy_qr_barcode, legal_hold_active, complainant_csat_score, s53_notice_served_at, s53_response_deadline_at, closed_at, created_at, updated_at, is_demo
+RETURNING complaint_id, acc_ref_number, help_form_id, primary_advocate_id, assigned_counsel_id, coi_attestation_signed_at, office_region_id, county_code, current_state, security_tier, ethical_wall_panel_subs, incident_date, incident_age_years, fraud_concealment_pleaded, is_limitation_flagged, is_high_distress_case, master_docket_id, cluster_type, reopened_from_complaint_id, estate_representative_id_hash, estate_representative_pii_enc, parallel_police_ob, parallel_civil_suit, legacy_qr_barcode, legal_hold_active, complainant_csat_score, s53_notice_served_at, s53_response_deadline_at, closed_at, created_at, updated_at, is_demo, s53_service_method, s53_service_proof_ref, s53_service_recorded_by, s53_service_recorded_at, s53_response_days, tracking_key_version
 `
 
 type SignCoIAttestationParams struct {
@@ -1015,6 +1055,12 @@ func (q *Queries) SignCoIAttestation(ctx context.Context, arg SignCoIAttestation
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.IsDemo,
+		&i.S53ServiceMethod,
+		&i.S53ServiceProofRef,
+		&i.S53ServiceRecordedBy,
+		&i.S53ServiceRecordedAt,
+		&i.S53ResponseDays,
+		&i.TrackingKeyVersion,
 	)
 	return i, err
 }
@@ -1071,7 +1117,7 @@ SET current_state = $2::varchar(32),
         ELSE closed_at
     END
 WHERE complaint_id = $1
-RETURNING complaint_id, acc_ref_number, help_form_id, primary_advocate_id, assigned_counsel_id, coi_attestation_signed_at, office_region_id, county_code, current_state, security_tier, ethical_wall_panel_subs, incident_date, incident_age_years, fraud_concealment_pleaded, is_limitation_flagged, is_high_distress_case, master_docket_id, cluster_type, reopened_from_complaint_id, estate_representative_id_hash, estate_representative_pii_enc, parallel_police_ob, parallel_civil_suit, legacy_qr_barcode, legal_hold_active, complainant_csat_score, s53_notice_served_at, s53_response_deadline_at, closed_at, created_at, updated_at, is_demo
+RETURNING complaint_id, acc_ref_number, help_form_id, primary_advocate_id, assigned_counsel_id, coi_attestation_signed_at, office_region_id, county_code, current_state, security_tier, ethical_wall_panel_subs, incident_date, incident_age_years, fraud_concealment_pleaded, is_limitation_flagged, is_high_distress_case, master_docket_id, cluster_type, reopened_from_complaint_id, estate_representative_id_hash, estate_representative_pii_enc, parallel_police_ob, parallel_civil_suit, legacy_qr_barcode, legal_hold_active, complainant_csat_score, s53_notice_served_at, s53_response_deadline_at, closed_at, created_at, updated_at, is_demo, s53_service_method, s53_service_proof_ref, s53_service_recorded_by, s53_service_recorded_at, s53_response_days, tracking_key_version
 `
 
 type TransitionComplaintStateParams struct {
@@ -1115,6 +1161,12 @@ func (q *Queries) TransitionComplaintState(ctx context.Context, arg TransitionCo
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.IsDemo,
+		&i.S53ServiceMethod,
+		&i.S53ServiceProofRef,
+		&i.S53ServiceRecordedBy,
+		&i.S53ServiceRecordedAt,
+		&i.S53ResponseDays,
+		&i.TrackingKeyVersion,
 	)
 	return i, err
 }

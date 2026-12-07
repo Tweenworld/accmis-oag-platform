@@ -18,6 +18,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/shopspring/decimal"
@@ -40,6 +41,8 @@ type intakeResponseBody struct {
 	HelpFormID        string            `json:"help_form_id"`
 	ComplaintID       string            `json:"complaint_id,omitempty"`
 	AccRefNumber      string            `json:"acc_ref_number,omitempty"`
+	TrackingReference string            `json:"tracking_reference,omitempty"`
+	TrackingCode      string            `json:"tracking_code,omitempty"`
 	Section53DueAt    string            `json:"section53_due_at,omitempty"`
 	RegistrationState string            `json:"registration_state"`
 	CrisisFlag        string            `json:"crisis_flag"`
@@ -55,13 +58,20 @@ type intakeAllegationInput struct {
 }
 
 // RegisterIntakeRoutes mounts the single intake endpoint used by the public wizard and the
-// walk-in counter. Identity is optional: the citizen may complain without signing in (Art. 48),
-// in which case the stored identity digest is an unlinkable anonymous value.
-func RegisterIntakeRoutes(api huma.API, pool *pgxpool.Pool, hasher *identity.ComplainantHasher) {
+// walk-in counter. Channel and submitted_by_sub are derived solely from verified token claims;
+// any client-supplied intake_channel is ignored.
+func RegisterIntakeRoutes(
+	api huma.API,
+	pool *pgxpool.Pool,
+	hasher *identity.ComplainantHasher,
+	tracker *identity.TrackingCodeDeriver,
+	auth ActorAuth,
+) {
 	byClient := ratelimit.New(10, 24*time.Hour)
 
 	huma.Register(api, huma.Operation{
 		OperationID:   "submit-help-form-intake",
+		Middlewares:   huma.Middlewares{auth.optionalActor(api)},
 		Method:        http.MethodPost,
 		Path:          "/api/v1/complaints/intake",
 		DefaultStatus: http.StatusCreated,
@@ -71,21 +81,23 @@ func RegisterIntakeRoutes(api huma.API, pool *pgxpool.Pool, hasher *identity.Com
 		XForwardedFor  string `header:"X-Forwarded-For"`
 		XRealIP        string `header:"X-Real-Ip"`
 		Body           struct {
-			IntakeChannel       string                  `json:"intake_channel" required:"true" enum:"ECITIZEN,WALK_IN,VOICE_KIOSK,EMAIL,USSD,SUA_SPONTE"`
-			OfficeRegionID      string                  `json:"office_region_id,omitempty" maxLength:"32"`
-			CountyCode          int32                   `json:"county_code" minimum:"1" maximum:"47" required:"true"`
-			ComplainantID       string                  `json:"complainant_id,omitempty" maxLength:"32" doc:"National ID / passport; hashed server-side with HMAC, never stored"`
-			NarrativeText       string                  `json:"narrative_text" required:"true" maxLength:"20000"`
-			NarrativeLanguage   string                  `json:"narrative_language,omitempty" enum:"en,sw,sheng,ksl" default:"en"`
-			IncidentDate        string                  `json:"incident_date,omitempty" format:"date"`
-			RespondentAdvocateID string                 `json:"respondent_advocate_id,omitempty" format:"uuid"`
-			Allegations         []intakeAllegationInput `json:"allegations,omitempty" maxItems:"13"`
+			IntakeChannel        string                  `json:"intake_channel,omitempty" doc:"Ignored; channel is derived from verified token claims"`
+			OfficeRegionID       string                  `json:"office_region_id,omitempty" maxLength:"32"`
+			CountyCode           int32                   `json:"county_code" minimum:"1" maximum:"47" required:"true"`
+			ComplainantID        string                  `json:"complainant_id,omitempty" maxLength:"32" doc:"National ID / passport; hashed server-side with HMAC, never stored"`
+			NarrativeText        string                  `json:"narrative_text" required:"true" maxLength:"20000"`
+			NarrativeLanguage    string                  `json:"narrative_language,omitempty" enum:"en,sw,sheng,ksl" default:"en"`
+			IncidentDate         string                  `json:"incident_date,omitempty" format:"date"`
+			RespondentAdvocateID string                  `json:"respondent_advocate_id,omitempty" format:"uuid"`
+			CapturedAt           string                  `json:"captured_at,omitempty" doc:"Unverified client claim for offline capture timestamp (RFC 3339)"`
+			CapturedByClaimed    string                  `json:"captured_by_claimed,omitempty" maxLength:"160" doc:"Unverified client claim for offline capture actor"`
+			Allegations          []intakeAllegationInput `json:"allegations,omitempty" maxItems:"13"`
 		}
 	}) (*struct {
 		Status int
 		Body   intakeResponseBody
 	}, error) {
-		if pool == nil || hasher == nil {
+		if pool == nil || hasher == nil || tracker == nil {
 			return nil, huma.Error503ServiceUnavailable("intake is not configured")
 		}
 		if strings.TrimSpace(in.Body.NarrativeText) == "" {
@@ -121,6 +133,32 @@ func RegisterIntakeRoutes(api huma.API, pool *pgxpool.Pool, hasher *identity.Com
 			}
 		}
 
+		var capturedAt *time.Time
+		if raw := strings.TrimSpace(in.Body.CapturedAt); raw != "" {
+			parsed, err := time.Parse(time.RFC3339, raw)
+			if err != nil {
+				return nil, huma.Error400BadRequest("captured_at must be RFC 3339")
+			}
+			t := parsed.UTC()
+			capturedAt = &t
+		}
+		var capturedByClaimed pgtype.Text
+		if raw := strings.TrimSpace(in.Body.CapturedByClaimed); raw != "" {
+			capturedByClaimed = pgtype.Text{String: raw, Valid: true}
+		}
+
+		actor := actorFromContext(ctx)
+		derivedChannel := "PUBLIC_WEB"
+		var submittedBySub pgtype.Text
+		actorKey := "anonymous"
+		if strings.TrimSpace(actor.Subject) != "" {
+			submittedBySub = pgtype.Text{String: actor.Subject, Valid: true}
+			actorKey = actor.Subject
+			if actor.Role == "CLERK" {
+				derivedChannel = "WALK_IN"
+			}
+		}
+
 		crisis := domain.EvaluateNarrativeCrisis(in.Body.NarrativeText)
 		digest, pepperVersion := hasher.Hash(in.Body.ComplainantID)
 
@@ -130,16 +168,19 @@ func RegisterIntakeRoutes(api huma.API, pool *pgxpool.Pool, hasher *identity.Com
 		}
 		requestSum := sha256.Sum256(requestJSON)
 		requestHash := hex.EncodeToString(requestSum[:])
-		const anonymousActor = "anonymous"
 
 		var response intakeResponseBody
 		responseStatus := http.StatusCreated
 
 		err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+			// Bounded lock timeout (<= 5s) so concurrent duplicate-key waiters fail fast with 409 + Retry-After.
+			if _, err := tx.Exec(ctx, "SET LOCAL lock_timeout = '5000ms'"); err != nil {
+				return dbError("set intake lock timeout", err)
+			}
 			q := sqlcgen.New(tx)
 
 			claim, claimErr := q.TryClaimIdempotencyKey(ctx, sqlcgen.TryClaimIdempotencyKeyParams{
-				ActorSub:      anonymousActor,
+				ActorSub:      actorKey,
 				Key:           in.IdempotencyKey,
 				RequestSha256: requestHash,
 			})
@@ -148,7 +189,7 @@ func RegisterIntakeRoutes(api huma.API, pool *pgxpool.Pool, hasher *identity.Com
 				_ = claim // claimed; continue with the write
 			case errors.Is(claimErr, pgx.ErrNoRows):
 				existing, err := q.GetIdempotencyKey(ctx, sqlcgen.GetIdempotencyKeyParams{
-					ActorSub: anonymousActor,
+					ActorSub: actorKey,
 					Key:      in.IdempotencyKey,
 				})
 				if err != nil {
@@ -158,16 +199,29 @@ func RegisterIntakeRoutes(api huma.API, pool *pgxpool.Pool, hasher *identity.Com
 					return huma.Error422UnprocessableEntity("idempotency key reused with a different request body")
 				}
 				if existing.Status != "COMPLETED" {
-					return huma.Error409Conflict("an identical request is still in progress")
+					return huma.ErrorWithHeaders(
+						huma.Error409Conflict("an identical request is still in progress"),
+						http.Header{"Retry-After": {"2"}},
+					)
 				}
 				if err := json.Unmarshal(existing.ResponseJson, &response); err != nil {
 					return internalError("decode stored idempotent response", err)
+				}
+				if cid, parseErr := uuid.Parse(response.ComplaintID); parseErr == nil {
+					response.TrackingCode = tracker.Code(cid)
 				}
 				if existing.ResponseStatus.Valid {
 					responseStatus = int(existing.ResponseStatus.Int32)
 				}
 				return nil
 			default:
+				var pgErr *pgconn.PgError
+				if errors.As(claimErr, &pgErr) && pgErr.Code == "55P03" {
+					return huma.ErrorWithHeaders(
+						huma.Error409Conflict("idempotency lock timeout; retry shortly"),
+						http.Header{"Retry-After": {"2"}},
+					)
+				}
 				return internalError("claim idempotency key", claimErr)
 			}
 
@@ -180,7 +234,7 @@ func RegisterIntakeRoutes(api huma.API, pool *pgxpool.Pool, hasher *identity.Com
 			}
 
 			helpForm, err := q.CreateHelpForm(ctx, sqlcgen.CreateHelpFormParams{
-				IntakeChannel:               in.Body.IntakeChannel,
+				IntakeChannel:               derivedChannel,
 				OfficeRegionID:              region,
 				CountyCode:                  pgtype.Int4{Int32: in.Body.CountyCode, Valid: true},
 				ComplainantIDHash:           digest,
@@ -192,6 +246,9 @@ func RegisterIntakeRoutes(api huma.API, pool *pgxpool.Pool, hasher *identity.Com
 				NarrativeLanguage:           language,
 				ComplainantPepperKeyVersion: pepperVersion,
 				IsDemo:                      false,
+				SubmittedBySub:              submittedBySub,
+				CapturedAt:                  capturedAt,
+				CapturedByClaimed:           capturedByClaimed,
 			})
 			if err != nil {
 				return dbError("create help form", err)
@@ -233,6 +290,7 @@ func RegisterIntakeRoutes(api huma.API, pool *pgxpool.Pool, hasher *identity.Com
 				IncidentAgeYears:        decimal.Zero,
 				IsHighDistressCase:      crisis.Flag != domain.CrisisNone,
 				IsDemo:                  false,
+				TrackingKeyVersion:      tracker.Version(),
 			})
 			if err != nil {
 				return dbError("register complaint", err)
@@ -264,10 +322,13 @@ func RegisterIntakeRoutes(api huma.API, pool *pgxpool.Pool, hasher *identity.Com
 				dueAt = complaint.S53ResponseDeadlineAt.UTC().Format(time.RFC3339)
 			}
 
-			actorSub, actorRole := anonymousActor, "CITIZEN"
+			actorSub, actorRole := actorKey, "CITIZEN"
+			if actor.Role != "" {
+				actorRole = actor.Role
+			}
 			if err := appendAuditEntry(ctx, tx, actorSub, actorRole, "INTAKE_REGISTERED", "complaints", complaint.ComplaintID, map[string]any{
 				"acc_ref_number": accRef,
-				"intake_channel": in.Body.IntakeChannel,
+				"intake_channel": derivedChannel,
 				"crisis_flag":    string(crisis.Flag),
 			}); err != nil {
 				return err
@@ -289,10 +350,13 @@ func RegisterIntakeRoutes(api huma.API, pool *pgxpool.Pool, hasher *identity.Com
 				return dbError("insert outbox event", err)
 			}
 
+			trackingCode := tracker.Code(complaint.ComplaintID)
 			response = intakeResponseBody{
 				HelpFormID:        helpForm.HelpFormID.String(),
 				ComplaintID:       complaint.ComplaintID.String(),
 				AccRefNumber:      accRef,
+				TrackingReference: accRef,
+				TrackingCode:      trackingCode,
 				Section53DueAt:    dueAt,
 				RegistrationState: "PENDING_DEADLINE_WORKFLOW",
 				CrisisFlag:        string(crisis.Flag),
@@ -308,12 +372,15 @@ func RegisterIntakeRoutes(api huma.API, pool *pgxpool.Pool, hasher *identity.Com
 				}
 			}
 
-			encoded, err := json.Marshal(response)
+			// Never store the plaintext tracking_code in idempotency_keys; it is derived on read.
+			storedResponse := response
+			storedResponse.TrackingCode = ""
+			encoded, err := json.Marshal(storedResponse)
 			if err != nil {
 				return internalError("encode intake response", err)
 			}
 			if _, err := q.CompleteIdempotencyKey(ctx, sqlcgen.CompleteIdempotencyKeyParams{
-				ActorSub:       anonymousActor,
+				ActorSub:       actorKey,
 				Key:            in.IdempotencyKey,
 				ResponseStatus: int32(http.StatusCreated),
 				ResponseJson:   encoded,

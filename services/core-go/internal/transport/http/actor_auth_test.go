@@ -215,7 +215,11 @@ func TestIntakeRequiresIdempotencyKeyAndConfiguredDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	RegisterIntakeRoutes(api, nil, hasher)
+	tracker, err := identity.NewTrackingCodeDeriver(identity.DevTrackingCodeKey, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	RegisterIntakeRoutes(api, nil, hasher, tracker, ActorAuth{})
 
 	body := `{"intake_channel":"ECITIZEN","county_code":1,"narrative_text":"request advice"}`
 
