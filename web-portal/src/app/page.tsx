@@ -52,6 +52,16 @@ export default function GatewayPage() {
             </Link>
           </div>
 
+          <section aria-labelledby="gateway-track" className="rounded-xl border border-hairline bg-surface p-5">
+            <h2 id="gateway-track" className="text-lg font-bold">
+              {en("gateway.track.title")}
+            </h2>
+            <p className="mt-1 text-base text-ink-2">{en("gateway.track.body")}</p>
+            <Link href="/track" className="mt-3 inline-flex min-h-12 items-center font-semibold text-navy underline">
+              {en("gateway.track.action")} →
+            </Link>
+          </section>
+
           <section aria-labelledby="gateway-scorecard" className="rounded-xl border border-hairline bg-elevated p-5">
             <h2 id="gateway-scorecard" className="text-lg font-bold">
               {en("gateway.scorecard.title")}

@@ -45,6 +45,7 @@ interface FieldError {
 interface Receipt {
   helpFormId: string;
   accRefNumber: string;
+  trackingCode: string | null;
   /** True until the s.53 notice is served; no deadline is shown before then. */
   pendingDeadline: boolean;
   crisis: boolean;
@@ -290,6 +291,7 @@ export default function CitizenIntakePage() {
       setReceipt({
         helpFormId: data.help_form_id,
         accRefNumber: data.acc_ref_number,
+        trackingCode: data.tracking_code ?? null,
         pendingDeadline: data.registration_state === "PENDING_DEADLINE_WORKFLOW" || (data.section53_due_at ?? "") === "",
         crisis: data.crisis !== undefined,
         receivedAt: serverDate === null ? null : formatEat(serverDate),
@@ -692,6 +694,13 @@ export default function CitizenIntakePage() {
                 <dt className="text-base font-semibold">{t("intake.done.reference")}</dt>
                 <dd className="break-all font-mono text-2xl font-bold">{receipt.accRefNumber}</dd>
               </div>
+              {receipt.trackingCode !== null && receipt.trackingCode !== "" && (
+                <div className="rounded-lg border border-strong bg-elevated p-4">
+                  <dt className="text-base font-semibold">{t("intake.done.trackingCode")}</dt>
+                  <dd className="mt-1 break-all font-mono text-2xl font-bold">{receipt.trackingCode}</dd>
+                  <p className="mt-2 text-sm text-ink-2">{t("intake.done.trackingKeepSafe")}</p>
+                </div>
+              )}
               {receipt.receivedAt !== null && (
                 <div>
                   <dt className="text-base font-semibold">{t("intake.done.receivedAt")}</dt>

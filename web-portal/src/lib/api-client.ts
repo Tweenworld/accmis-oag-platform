@@ -1,4 +1,4 @@
-﻿import createClient, { type Middleware } from "openapi-fetch";
+import createClient, { type Middleware } from "openapi-fetch";
 import { z } from "zod";
 import type { components } from "../types/generated/accmis-api";
 import { getStaffToken } from "./access-token";
@@ -139,6 +139,32 @@ export interface ContractPaths {
       responses: { 200: Json<unknown>; 503: Json<unknown>; default: Problem };
     };
   };
+  /** public_tracker.go: public minimal stage lookup by ref + derived tracking code. */
+  "/api/v1/public/complaints/track": {
+    parameters: NoParams;
+    post: {
+      parameters: NoParams;
+      requestBody: { content: { "application/json": { ref: string; code: string } } };
+      responses: { 200: Json<unknown>; 404: Problem; 429: Problem; default: Problem };
+    };
+  };
+  /** section53_service.go: COUNSEL or SUPERVISOR records first Section 53 service. */
+  "/api/v1/workbench/complaints/{complaintId}/record-service": {
+    parameters: NoParams;
+    post: {
+      parameters: Params<never, { complaintId: string }>;
+      requestBody: {
+        content: {
+          "application/json": {
+            served_at: string;
+            service_method: "EMAIL" | "REGISTERED_POST" | "PERSONAL_SERVICE";
+            proof_reference: string;
+          };
+        };
+      };
+      responses: { 200: Json<unknown>; 409: Problem; default: Problem };
+    };
+  };
   /** OpenAPI only: not served by core-go yet. One count per request. */
   "/api/v1/advocate/complaints/{complaintId}/reply": {
     parameters: NoParams;
@@ -169,6 +195,8 @@ export const intakeResponseSchema = z.object({
   help_form_id: z.string().uuid(),
   complaint_id: z.string().uuid(),
   acc_ref_number: z.string().regex(/^ACC\/\d{4}\/\d{5}$/),
+  tracking_reference: z.string().optional(),
+  tracking_code: z.string().optional(),
   /** Empty until the s.53 notice is served; the deadline is never guessed. */
   section53_due_at: z.string().optional(),
   /** The deadline workflow starts asynchronously (outbox); the UI must say so honestly. */
@@ -181,6 +209,27 @@ export const intakeResponseSchema = z.object({
     .optional(),
 });
 export type IntakeResponse = z.infer<typeof intakeResponseSchema>;
+
+export const publicTrackerResponseSchema = z.object({
+  stage: z.enum(["RECEIVED", "PRELIMINARY_INQUIRY", "IHADR_MEDIATION", "TRIBUNAL_PROSECUTION", "CLOSED"]),
+  stage_entered_at: z.string().min(1),
+  next_step: z.string().min(1),
+  is_demo: z.boolean(),
+});
+export type PublicTrackerResponse = z.infer<typeof publicTrackerResponseSchema>;
+
+export const recordServiceResponseSchema = z.object({
+  complaint_id: z.string().uuid(),
+  acc_ref_number: z.string(),
+  served_at: z.string().min(1),
+  service_method: z.enum(["EMAIL", "REGISTERED_POST", "PERSONAL_SERVICE"]),
+  proof_reference: z.string(),
+  recorded_by: z.string(),
+  recorded_at: z.string().min(1),
+  response_days: z.number().int().positive(),
+  section53_due_at: z.string().min(1),
+});
+export type RecordServiceResponse = z.infer<typeof recordServiceResponseSchema>;
 
 export const sealResponseSchema = z.object({
   evidence_id: z.string().min(1),

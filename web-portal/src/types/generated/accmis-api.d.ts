@@ -855,6 +855,211 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/public/complaints/track": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Public minimal complaint stage lookup using reference and derived tracking code */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        ref: string;
+                        code: string;
+                    };
+                };
+            };
+            responses: {
+                /** @description Minimal public stage */
+                200: {
+                    headers: {
+                        "Cache-Control"?: string;
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** @enum {string} */
+                            stage: "RECEIVED" | "PRELIMINARY_INQUIRY" | "IHADR_MEDIATION" | "TRIBUNAL_PROSECUTION" | "CLOSED";
+                            /** Format: date-time */
+                            stage_entered_at: string;
+                            next_step: string;
+                            is_demo: boolean;
+                        };
+                    };
+                };
+                /** @description Invalid reference or tracking code */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+                /** @description Rate limit exceeded */
+                429: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/workbench/complaints/{complaintId}/record-service": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Record first confirmed service of Section 53 notice (COUNSEL or SUPERVISOR) */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    complaintId: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        /** Format: date-time */
+                        served_at: string;
+                        /** @enum {string} */
+                        service_method: "EMAIL" | "REGISTERED_POST" | "PERSONAL_SERVICE";
+                        proof_reference: string;
+                    };
+                };
+            };
+            responses: {
+                /** @description Service recorded */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** Format: uuid */
+                            complaint_id: string;
+                            acc_ref_number: string;
+                            /** Format: date-time */
+                            served_at: string;
+                            /** @enum {string} */
+                            service_method: "EMAIL" | "REGISTERED_POST" | "PERSONAL_SERVICE";
+                            proof_reference: string;
+                            recorded_by: string;
+                            /** Format: date-time */
+                            recorded_at: string;
+                            response_days: number;
+                            /** Format: date-time */
+                            section53_due_at: string;
+                        };
+                    };
+                };
+                /** @description Service already recorded */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/workbench/complaints/{complaintId}/correct-service": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Supervisor MFA correction of recorded Section 53 service details */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    complaintId: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        /** Format: date-time */
+                        served_at: string;
+                        /** @enum {string} */
+                        service_method: "EMAIL" | "REGISTERED_POST" | "PERSONAL_SERVICE";
+                        proof_reference: string;
+                        reason: string;
+                    };
+                };
+            };
+            responses: {
+                /** @description Service corrected */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** Format: uuid */
+                            complaint_id: string;
+                            acc_ref_number: string;
+                            /** Format: date-time */
+                            served_at: string;
+                            /** @enum {string} */
+                            service_method: "EMAIL" | "REGISTERED_POST" | "PERSONAL_SERVICE";
+                            proof_reference: string;
+                            recorded_by: string;
+                            /** Format: date-time */
+                            recorded_at: string;
+                            response_days: number;
+                            /** Format: date-time */
+                            section53_due_at: string;
+                        };
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -898,34 +1103,51 @@ export interface components {
             expires_at_utc: string;
         };
         HelpFormIntakeRequest: {
-            /** @enum {string} */
-            intake_channel: "ECITIZEN" | "WALK_IN" | "VOICE_KIOSK" | "EMAIL" | "USSD" | "SUA_SPONTE";
+            /** @description Ignored by server; channel is derived from verified token claims. */
+            intake_channel?: string;
             county_code: number;
             /** @default NAIROBI_HQ */
             office_region_id: string;
-            /** @description Compatibility field. Storage and quota use the verified bearer token’s issuer-managed complainant_id_hash (64 hexadecimal characters). */
-            complainant_id_hash: string;
-            complainant_pii_enc_b64: string;
-            /** @default false */
-            is_whistleblower_protected: boolean;
-            /** @default false */
-            is_pauperis_waiver_approved: boolean;
+            complainant_id?: string;
             narrative_text: string;
-            /** @enum {string} */
+            /**
+             * @default en
+             * @enum {string}
+             */
             narrative_language: "en" | "sw" | "sheng" | "ksl";
+            /** Format: date */
+            incident_date?: string;
+            /** Format: uuid */
+            respondent_advocate_id?: string;
+            /**
+             * Format: date-time
+             * @description Unverified client claim for offline capture timestamp.
+             */
+            captured_at?: string;
+            /**
+             * @description Unverified client claim for offline capture actor.
+             * @enum {string}
+             */
+            captured_by_claimed?: "en" | "sw" | "sheng" | "ksl";
             /** Format: date-time */
             citizen_readback_confirmed_at?: string | null;
         };
         HelpFormIntakeResponse: {
             /** Format: uuid */
             help_form_id: string;
+            /** Format: uuid */
+            complaint_id?: string;
+            acc_ref_number?: string;
+            tracking_reference?: string;
+            tracking_code?: string;
+            /** Format: date-time */
+            section53_due_at?: string;
+            registration_state: string;
             /** @enum {string} */
             crisis_flag: "NONE" | "SELF_HARM_ALERT" | "VIOLENCE_THREAT";
             /** @example 1199 */
-            helpline_number?: string | null;
-            is_vexatious_flagged: boolean;
-            /** Format: date-time */
-            created_at_utc: string;
+            helpline_number?: string;
+            emergency_message?: string;
         };
         EvidenceSealResponse: {
             /** Format: uuid */

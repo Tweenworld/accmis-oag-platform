@@ -1,15 +1,16 @@
-﻿"use client";
+"use client";
 
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { AlertTriangle } from "lucide-react";
-import { api, batchApproveResponseSchema, callApi, describeFailure } from "../../../lib/api-client";
+import { api, batchApproveResponseSchema, callApi, describeFailure, recordServiceResponseSchema } from "../../../lib/api-client";
 import { accmisRole, getServerStaffSession, getStaffSession, subscribeStaffSession } from "../../../lib/access-token";
-import { en } from "../../../lib/i18n";
+import { en, formatEat } from "../../../lib/i18n";
 import { StatusBadge } from "../../../components/StatusBadge";
 import { TiledDLPViewer } from "../../../components/TiledDLPViewer";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const APPROVER_ROLES = new Set(["SUPERVISOR", "COMMISSIONER"]);
+const SERVICE_RECORDER_ROLES = new Set(["COUNSEL", "SUPERVISOR"]);
 
 type Room = "case" | "privileged";
 type BatchResult = { ok: true; dispatched: number; failed: number; items: { id: string; ok: boolean; error: string }[] } | { ok: false; message: string };
@@ -39,6 +40,15 @@ export default function CounselWorkbenchPage() {
   const [sendingDecision, setSendingDecision] = useState(false);
   const [decisionError, setDecisionError] = useState<string | null>(null);
   const [batchResult, setBatchResult] = useState<BatchResult | null>(null);
+
+  // Record Section 53 service of notice.
+  const [servedAtLocal, setServedAtLocal] = useState("");
+  const [serviceMethod, setServiceMethod] = useState<"EMAIL" | "REGISTERED_POST" | "PERSONAL_SERVICE">("EMAIL");
+  const [proofRef, setProofRef] = useState("");
+  const [serviceConfirmed, setServiceConfirmed] = useState(false);
+  const [recordingService, setRecordingService] = useState(false);
+  const [serviceError, setServiceError] = useState<string | null>(null);
+  const [serviceRecordedDue, setServiceRecordedDue] = useState<string | null>(null);
 
   const headingRef = useRef<HTMLHeadingElement>(null);
   const roomHeadingRef = useRef<HTMLHeadingElement>(null);
@@ -110,6 +120,45 @@ export default function CounselWorkbenchPage() {
       );
     } finally {
       setSendingDecision(false);
+    }
+  };
+
+  const submitService = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setServiceError(null);
+    setServiceRecordedDue(null);
+    if (!UUID.test(complaintId.trim())) return setServiceError(en("cases.service.errors.complaintId"));
+    if (servedAtLocal.trim() === "") return setServiceError(en("cases.service.errors.servedAt"));
+    const parsedDate = new Date(servedAtLocal);
+    if (Number.isNaN(parsedDate.getTime())) return setServiceError(en("cases.service.errors.servedAt"));
+    if (proofRef.trim() === "" || proofRef.trim().length > 256) return setServiceError(en("cases.service.errors.proofRef"));
+    if (!serviceConfirmed) return setServiceError(en("cases.service.errors.confirm"));
+
+    setRecordingService(true);
+    try {
+      const result = await callApi(
+        () =>
+          api.POST("/api/v1/workbench/complaints/{complaintId}/record-service", {
+            params: { path: { complaintId: complaintId.trim() } },
+            body: {
+              served_at: parsedDate.toISOString(),
+              service_method: serviceMethod,
+              proof_reference: proofRef.trim(),
+            },
+          }),
+        recordServiceResponseSchema,
+      );
+      if (!result.ok) {
+        if (result.failure.kind === "http" && result.failure.status === 409) {
+          setServiceError(en("cases.service.conflict"));
+        } else {
+          setServiceError(describeFailure(result.failure));
+        }
+        return;
+      }
+      setServiceRecordedDue(formatEat(result.data.section53_due_at) ?? result.data.section53_due_at);
+    } finally {
+      setRecordingService(false);
     }
   };
 
@@ -238,6 +287,79 @@ export default function CounselWorkbenchPage() {
               </>
             )}
           </section>
+
+          <form onSubmit={(event) => void submitService(event)} noValidate className="space-y-3 rounded-xl border border-hairline bg-surface p-5">
+            <h2 className="text-lg font-bold">{en("cases.service.title")}</h2>
+            {claims !== null && (role === null || !SERVICE_RECORDER_ROLES.has(role)) && (
+              <p className="flex items-start gap-2 text-sm font-semibold">
+                <AlertTriangle aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
+                {en("cases.service.roleNotice")}
+              </p>
+            )}
+            <div className="space-y-1">
+              <label htmlFor={`${ids}-served-at`} className="block text-sm font-semibold">
+                {en("cases.service.servedAt")}
+              </label>
+              <input
+                id={`${ids}-served-at`}
+                type="datetime-local"
+                value={servedAtLocal}
+                onChange={(event) => setServedAtLocal(event.target.value)}
+                className={inputClass}
+              />
+            </div>
+            <div className="space-y-1">
+              <label htmlFor={`${ids}-service-method`} className="block text-sm font-semibold">
+                {en("cases.service.method")}
+              </label>
+              <select
+                id={`${ids}-service-method`}
+                value={serviceMethod}
+                onChange={(event) => setServiceMethod(event.target.value as "EMAIL" | "REGISTERED_POST" | "PERSONAL_SERVICE")}
+                className={inputClass}
+              >
+                <option value="EMAIL">{en("cases.service.methodEmail")}</option>
+                <option value="REGISTERED_POST">{en("cases.service.methodPost")}</option>
+                <option value="PERSONAL_SERVICE">{en("cases.service.methodPersonal")}</option>
+              </select>
+            </div>
+            <div className="space-y-1">
+              <label htmlFor={`${ids}-proof-ref`} className="block text-sm font-semibold">
+                {en("cases.service.proofRef")}
+              </label>
+              <input
+                id={`${ids}-proof-ref`}
+                value={proofRef}
+                onChange={(event) => setProofRef(event.target.value)}
+                maxLength={256}
+                autoComplete="off"
+                className={inputClass}
+              />
+            </div>
+            <label htmlFor={`${ids}-service-confirm`} className="flex min-h-12 items-start gap-3 text-sm font-semibold">
+              <input
+                id={`${ids}-service-confirm`}
+                type="checkbox"
+                checked={serviceConfirmed}
+                onChange={(event) => setServiceConfirmed(event.target.checked)}
+                className="mt-1 h-5 w-5 shrink-0 accent-navy"
+              />
+              <span>{en("cases.service.confirm")}</span>
+            </label>
+            <button
+              type="submit"
+              disabled={recordingService}
+              className="touch-target-aaa rounded-lg bg-navy px-5 text-sm font-semibold text-white disabled:opacity-60"
+            >
+              {recordingService ? en("cases.service.submitting") : en("cases.service.submit")}
+            </button>
+            <div aria-live="polite" className="space-y-2">
+              {serviceError !== null && <p className="text-sm font-semibold text-crimson">{serviceError}</p>}
+              {serviceRecordedDue !== null && (
+                <StatusBadge state="valid" label={en("cases.service.recorded", { due: serviceRecordedDue })} />
+              )}
+            </div>
+          </form>
 
           <form onSubmit={(event) => void sendDecision(event)} noValidate className="space-y-3 rounded-xl border border-hairline bg-surface p-5">
             <h2 className="text-lg font-bold">{en("cases.supervisor.title")}</h2>

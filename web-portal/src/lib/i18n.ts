@@ -810,6 +810,92 @@ const STRINGS = {
   "kpi.active_strikeoffs_count": { en: "Active strike-offs" },
   "kpi.outreach_events_count": { en: "Outreach events" },
   "kpi.outreach_students_reached": { en: "Students reached by outreach" },
+
+  // ---------------------------------------------------------------- public tracker & receipt code
+  "shell.track": { en: "Track a complaint", sw: r("Fuatilia malalamiko") },
+  "gateway.track.title": { en: "Track a complaint", sw: r("Fuatilia malalamiko") },
+  "gateway.track.body": {
+    en: "Check the current stage of a complaint using your reference number and tracking code.",
+    sw: r("Angalia hatua ya sasa ya malalamiko kwa kutumia nambari ya kumbukumbu na msimbo wa ufuatiliaji."),
+  },
+  "gateway.track.action": { en: "Check complaint stage", sw: r("Angalia hatua") },
+  "intake.done.trackingCode": { en: "Tracking code (shown once)", sw: r("Msimbo wa ufuatiliaji (unaonyeshwa mara moja)") },
+  "intake.done.trackingKeepSafe": {
+    en: "Keep this tracking code safe or print this receipt. It is not stored in our database and will not be shown again.",
+    sw: r("Hifadhi msimbo huu wa ufuatiliaji kwa usalama au uchapishe stakabadhi hii. Hauhifadhiwi kwenye hifadhidata yetu na hautaonyeshwa tena."),
+  },
+  "track.title": { en: "Track a complaint", sw: r("Fuatilia malalamiko") },
+  "track.subtitle": {
+    en: "Enter your complaint reference number and the tracking code from your receipt.",
+    sw: r("Weka nambari ya kumbukumbu ya malalamiko na msimbo wa ufuatiliaji kutoka kwenye stakabadhi yako."),
+  },
+  "track.refLabel": { en: "Complaint reference", sw: r("Nambari ya kumbukumbu") },
+  "track.refHint": { en: "For example, ACC/2026/00001", sw: r("Kwa mfano, ACC/2026/00001") },
+  "track.codeLabel": { en: "Tracking code", sw: r("Msimbo wa ufuatiliaji") },
+  "track.codeHint": { en: "The 10-character code from your receipt (for example, K7M2-9QXD-4H)", sw: r("Msimbo wa herufi 10 kutoka kwenye stakabadhi yako") },
+  "track.submit": { en: "Check status", sw: r("Angalia hali") },
+  "track.checking": { en: "Checking…", sw: r("Inaangalia…") },
+  "track.errors.missingRef": { en: "Enter your complaint reference number.", sw: r("Weka nambari ya kumbukumbu.") },
+  "track.errors.missingCode": { en: "Enter your tracking code.", sw: r("Weka msimbo wa ufuatiliaji.") },
+  "track.errors.notFound": {
+    en: "We could not match that reference number and tracking code. Check both values and try again.",
+    sw: r("Hatukuweza kulinganisha nambari hiyo ya kumbukumbu na msimbo wa ufuatiliaji. Hakikisha zote mbili na ujaribu tena."),
+  },
+  "track.errors.rateLimit": {
+    en: "Too many checks from this connection. Please wait a moment and try again.",
+    sw: r("Majaribio mengi mno kutoka kwa muunganisho huu. Tafadhali subiri kidogo na ujaribu tena."),
+  },
+  "track.errors.unavailable": {
+    en: "The complaint tracker is temporarily unavailable. Please try again shortly.",
+    sw: r("Kifuatiliaji cha malalamiko hakipatikani kwa muda. Tafadhali jaribu tena baadaye."),
+  },
+  "track.result.stage": { en: "Current stage", sw: r("Hatua ya sasa") },
+  "track.result.enteredAt": { en: "Stage updated", sw: r("Hatua ilisasishwa") },
+  "track.result.nextStep": { en: "Next step", sw: r("Hatua inayofuata") },
+  "track.stage.RECEIVED": { en: "Received", sw: r("Imepokelewa") },
+  "track.stage.PRELIMINARY_INQUIRY": { en: "Preliminary inquiry", sw: r("Uchunguzi wa awali") },
+  "track.stage.IHADR_MEDIATION": { en: "IHADR mediation", sw: r("Usuluhishi wa IHADR") },
+  "track.stage.TRIBUNAL_PROSECUTION": { en: "Disciplinary Tribunal", sw: r("Mahakama ya Nidhamu") },
+  "track.stage.CLOSED": { en: "Closed", sw: r("Imefungwa") },
+  "track.next.received": {
+    en: "Your complaint is registered and queued for initial review by the Commission.",
+    sw: r("Malalamiko yako yamesajiliwa na yanasubiri ukaguzi wa awali na Tume."),
+  },
+  "track.next.preliminaryInquiry": {
+    en: "The Commission is conducting a preliminary inquiry under Section 53 of the Advocates Act.",
+    sw: r("Tume inafanya uchunguzi wa awali chini ya Kifungu cha 53 cha Sheria ya Mawakili."),
+  },
+  "track.next.ihadrMediation": {
+    en: "The matter is in In-House Alternative Dispute Resolution (IHADR) mediation.",
+    sw: r("Suala hili liko katika usuluhishi wa ndani wa IHADR."),
+  },
+  "track.next.tribunalProsecution": {
+    en: "The matter has been referred to the Advocates Disciplinary Tribunal.",
+    sw: r("Suala hili limepelekwa mbele ya Mahakama ya Nidhamu ya Mawakili."),
+  },
+  "track.next.closed": {
+    en: "Proceedings on this file have concluded at the Commission.",
+    sw: r("Shughuli za faili hili zimekamilika katika Tume."),
+  },
+
+  // ---------------------------------------------------------------- workstation: s.53 service
+  "cases.service.title": { en: "Record service of notice (Section 53)" },
+  "cases.service.roleNotice": { en: "Only State Counsel (COUNSEL) or SUPERVISOR may record Section 53 service." },
+  "cases.service.servedAt": { en: "Date and time served (local EAT)" },
+  "cases.service.method": { en: "Service method" },
+  "cases.service.methodEmail": { en: "Email" },
+  "cases.service.methodPost": { en: "Registered post" },
+  "cases.service.methodPersonal": { en: "Personal service" },
+  "cases.service.proofRef": { en: "Proof reference (waybill, email message ID, or affidavit ref)" },
+  "cases.service.confirm": { en: "I confirm the notice was served on the date and by the method above." },
+  "cases.service.submit": { en: "Record service of notice" },
+  "cases.service.submitting": { en: "Recording service…" },
+  "cases.service.errors.complaintId": { en: "Enter a valid complaint UUID in the case loader above." },
+  "cases.service.errors.servedAt": { en: "Enter a valid date and time of service." },
+  "cases.service.errors.proofRef": { en: "Enter a proof reference (up to 256 characters)." },
+  "cases.service.errors.confirm": { en: "Tick the confirmation box before recording service." },
+  "cases.service.recorded": { en: "Service recorded · s.53 due {due}" },
+  "cases.service.conflict": { en: "Service was already recorded and cannot be overwritten." },
 } as const satisfies Record<string, Entry>;
 
 export type StringKey = keyof typeof STRINGS;
