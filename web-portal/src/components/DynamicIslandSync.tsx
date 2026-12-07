@@ -26,8 +26,6 @@ function describe(outcome: FlushOutcome): string {
   switch (outcome.status) {
     case "done":
       return en("sync.result", { synced: outcome.synced, left: outcome.remaining });
-    case "no-token":
-      return en("sync.needsToken");
     case "locked":
       return en("sync.blocked");
     default:

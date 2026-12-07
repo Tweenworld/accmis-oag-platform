@@ -39,13 +39,15 @@ type Params<Q = never, P = never> = ([Q] extends [never] ? { query?: never } : {
   ([P] extends [never] ? { path?: never } : { path: P }) & { header?: never; cookie?: never };
 type NoParams = { query?: never; header?: never; path?: never; cookie?: never };
 
+/** intake.go. No sign-in needed; identity is optional and hashed server-side (HMAC + pepper). */
 export interface IntakeRequest {
   intake_channel: string;
   office_region_id?: string;
   county_code: number;
-  complainant_id_hash: string;
   narrative_text: string;
   narrative_language?: string;
+  incident_date?: string;
+  respondent_advocate_id?: string;
 }
 
 export interface SealEvidenceRequest {
@@ -78,7 +80,7 @@ export const PLEA_POSTURES: readonly PleaPosture[] = [
 ];
 
 export interface ContractPaths {
-  /** routes.go: public, no token. */
+  /** executive_scorecard.go: public; k>=5 scrubbed by the vault, 503 if scrubbing fails. */
   "/api/v1/executive/scorecard": {
     parameters: NoParams;
     get: { parameters: NoParams; requestBody?: never; responses: { 200: Json<unknown>; default: Problem } };
@@ -92,11 +94,11 @@ export interface ContractPaths {
       responses: { 200: Json<unknown>; default: Problem };
     };
   };
-  /** routes.go: requires a Bearer token carrying a `complainant_id_hash` claim. */
+  /** intake.go: no token. Requires X-Idempotency-Key; replays return the stored response. */
   "/api/v1/complaints/intake": {
     parameters: NoParams;
     post: {
-      parameters: NoParams;
+      parameters: { query?: never; header: { "X-Idempotency-Key": string }; path?: never; cookie?: never };
       requestBody: { content: { "application/json": IntakeRequest } };
       responses: { 201: Json<unknown>; default: Problem };
     };
@@ -128,13 +130,13 @@ export interface ContractPaths {
       responses: { 200: Json<unknown>; default: Problem };
     };
   };
-  /** OpenAPI only: not served by core-go yet. */
-  "/api/v1/public/verify-cogs/{token}": {
+  /** public_verify.go: exactly one of serial or token. 503 + verdict "unavailable" on outage. */
+  "/api/v1/public/cogs/verify": {
     parameters: NoParams;
     get: {
-      parameters: Params<never, { token: string }>;
+      parameters: Params<{ serial?: string; token?: string }>;
       requestBody?: never;
-      responses: { 200: Json<unknown>; default: Problem };
+      responses: { 200: Json<unknown>; 503: Json<unknown>; default: Problem };
     };
   };
   /** OpenAPI only: not served by core-go yet. One count per request. */
@@ -164,10 +166,19 @@ export type AdvocateSearchRow = z.infer<typeof advocateSearchRowSchema>;
 export const advocateSearchResponseSchema = z.array(advocateSearchRowSchema);
 
 export const intakeResponseSchema = z.object({
-  help_form_id: z.string(),
+  help_form_id: z.string().uuid(),
+  complaint_id: z.string().uuid(),
+  acc_ref_number: z.string().regex(/^ACC\/\d{4}\/\d{5}$/),
+  /** Empty until the s.53 notice is served; the deadline is never guessed. */
+  section53_due_at: z.string().optional(),
+  /** The deadline workflow starts asynchronously (outbox); the UI must say so honestly. */
+  registration_state: z.enum(["PENDING_DEADLINE_WORKFLOW", "REGISTERED"]),
   crisis_flag: z.enum(["NONE", "SELF_HARM_ALERT", "VIOLENCE_THREAT"]),
   helpline_number: z.string().optional(),
   emergency_message: z.string().optional(),
+  crisis: z
+    .object({ flag: z.string(), helpline: z.string(), emergency: z.string(), message: z.string().optional() })
+    .optional(),
 });
 export type IntakeResponse = z.infer<typeof intakeResponseSchema>;
 
@@ -196,22 +207,61 @@ export const batchApproveResponseSchema = z.object({
   failed: z.number().int(),
 });
 
-/** OpenAPI `CoGSVerificationResult`. */
+/** public_verify.go response. Signatures are tri-state; "unavailable" is never "not valid". */
+const signatureState = z.enum(["verified", "failed", "unknown"]);
+export const COGS_VERDICTS = ["valid", "expired", "sanctioned", "not_valid", "not_found", "unavailable"] as const;
 export const cogsVerificationSchema = z.object({
-  valid: z.boolean(),
-  certificate_serial: z.string(),
-  p105_roll_number: z.string(),
-  advocate_full_name: z.string().optional(),
-  lsk_practising_status: z.string(),
-  active_sanction_dtc: z.string().nullable().optional(),
-  issued_at_utc: z.string(),
-  expires_at_utc: z.string(),
+  verdict: z.enum(COGS_VERDICTS),
+  serial: z.string().optional(),
+  advocate_name: z.string().optional(),
+  roll_number: z.string().optional(),
+  expires_at: z.string().optional(),
+  checked_at: z.string(),
+  ed25519: signatureState,
+  mldsa65: signatureState,
+  is_demo: z.boolean(),
+  status_text: z.string(),
+  retryable: z.boolean().optional(),
 });
 export type CoGSVerification = z.infer<typeof cogsVerificationSchema>;
+export type CoGSVerdict = CoGSVerification["verdict"];
 
-/** The scorecard handler's fields: integer counts plus one exact decimal string. */
-export const scorecardSchema = z.record(z.union([z.number().int(), z.string().regex(/^-?\d+(\.\d{1,2})?$/)]));
-export type Scorecard = z.infer<typeof scorecardSchema>;
+/** The 16 scalar KPI fields: integer counts plus one exact decimal string. */
+export const scorecardKpiSchema = z.object({
+  active_running_files: z.number().int(),
+  walkin_counter_logs: z.number().int(),
+  total_registered_complaints: z.number().int(),
+  cogs_requests_received: z.number().int(),
+  cogs_approved_count: z.number().int(),
+  cogs_denied_count: z.number().int(),
+  ihadr_referred_count: z.number().int(),
+  ihadr_settled_count: z.number().int(),
+  ihadr_escalated_count: z.number().int(),
+  total_recovered_kes: z.string().regex(/^\d+\.\d{2}$/),
+  dt_filings_count: z.number().int(),
+  dt_total_dispositions: z.number().int(),
+  active_suspensions_count: z.number().int(),
+  active_strikeoffs_count: z.number().int(),
+  outreach_events_count: z.number().int(),
+  outreach_students_reached: z.number().int(),
+});
+export type Scorecard = z.infer<typeof scorecardKpiSchema>;
+
+const countyCellSchema = z.object({
+  county_code: z.number().int(),
+  county_name: z.string().optional(),
+  complaint_count: z.number().int().nullable(),
+  suppressed: z.boolean(),
+});
+export type CountyCell = z.infer<typeof countyCellSchema>;
+
+/** executive_scorecard.go: KPIs plus k>=5 scrubbed county cells and the view refresh time. */
+export const scorecardSchema = scorecardKpiSchema.extend({
+  as_of: z.string().min(1),
+  scrub_suppressed_cells: z.number().int().nonnegative(),
+  county_cells: z.array(countyCellSchema).nullable(),
+});
+export type ScorecardResponse = z.infer<typeof scorecardSchema>;
 
 // ------------------------------------------------------------------ client + middleware
 let requestCounter = 0;

@@ -1,16 +1,9 @@
-﻿"use client";
+"use client";
 
 import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent } from "react";
 import dynamic from "next/dynamic";
 import { AlertTriangle, Flag, Printer } from "lucide-react";
 import { api, callApi, describeFailure, intakeResponseSchema } from "../../../lib/api-client";
-import {
-  getServerStaffSession,
-  getStaffSession,
-  getStaffToken,
-  readTokenClaims,
-  subscribeStaffSession,
-} from "../../../lib/access-token";
 import { KENYA_COUNTIES, LANGS, OFFICE_REGIONS, en, formatEat, type Lang } from "../../../lib/i18n";
 import { useIdleClear } from "../../../lib/idle-clear";
 import { enqueueWalkIn, subscribeSyncReceipts } from "../../../lib/offline-queue";
@@ -65,7 +58,6 @@ function nowEat(): string {
 
 export default function CounterTriagePage() {
   const ids = useId();
-  const session = useSyncExternalStore(subscribeStaffSession, getStaffSession, getServerStaffSession);
   const office = useSyncExternalStore(subscribeOffice, readOffice, () => DEFAULT_OFFICE);
   const [countyCode, setCountyCode] = useState("");
   const [language, setLanguageChoice] = useState<Lang>("en");
@@ -102,7 +94,7 @@ export default function CounterTriagePage() {
       subscribeSyncReceipts((receipt) => {
         setLast((current) =>
           current?.kind === "queued" && current.key === receipt.idempotencyKey
-            ? { kind: "server", id: receipt.helpFormId, time: formatEat(receipt.syncedAtIso) ?? "", flagged: current.flagged }
+            ? { kind: "server", id: receipt.caseReference, time: formatEat(receipt.syncedAtIso) ?? "", flagged: current.flagged }
             : current,
         );
       }),
@@ -151,39 +143,29 @@ export default function CounterTriagePage() {
       narrative_language: language,
     };
     try {
-      const token = getStaffToken();
-      const hash = token === null ? null : (readTokenClaims(token)?.complainantIdHash ?? null);
-      if (!navigator.onLine || token === null) {
-        await queueRecord(intake, key, token === null ? en("triage.noToken") : null);
-        return;
-      }
-      if (hash === null) {
-        await queueRecord(intake, key, en("triage.identityNote"));
+      if (!navigator.onLine) {
+        await queueRecord(intake, key, null);
         return;
       }
       const result = await callApi(
-        () =>
-          api.POST("/api/v1/complaints/intake", {
-            body: { ...intake, complainant_id_hash: hash },
-            headers: { "X-Idempotency-Key": key },
-          }),
+        () => api.POST("/api/v1/complaints/intake", { body: intake, params: { header: { "X-Idempotency-Key": key } } }),
         intakeResponseSchema,
       );
       if (result.ok) {
-        if (result.data.help_form_id === "") {
-          setNotice({ tone: "error", text: en("triage.crisis", { message: result.data.emergency_message ?? "" }) });
-          return;
-        }
         const date = result.response.headers.get("date");
+        const crisis = result.data.crisis;
         finishRecord(
-          { kind: "server", id: result.data.help_form_id, time: (date === null ? null : formatEat(date)) ?? nowEat(), flagged: false },
-          null,
+          { kind: "server", id: result.data.acc_ref_number, time: (date === null ? null : formatEat(date)) ?? nowEat(), flagged: false },
+          // The record is stored either way; a crisis flag only adds the helpline message.
+          crisis === undefined
+            ? null
+            : { tone: "error", text: en("triage.crisis", { helpline: crisis.helpline, emergency: crisis.emergency, message: crisis.message ?? "" }) },
         );
         return;
       }
       const failure = result.failure;
       const transient =
-        failure.kind === "network" || (failure.kind === "http" && [408, 429, 502, 503, 504].includes(failure.status));
+        failure.kind === "network" || (failure.kind === "http" && [408, 409, 429, 502, 503, 504].includes(failure.status));
       if (transient) {
         await queueRecord(intake, key, null);
         return;
@@ -245,8 +227,6 @@ export default function CounterTriagePage() {
           </button>
         </div>
       )}
-
-      {session === null && <p className="text-base text-ink-2" data-print-hide>{en("triage.noToken")}</p>}
 
       <form ref={formRef} onSubmit={(event) => void submit(event)} noValidate className="space-y-4 rounded-xl border border-hairline bg-surface p-6" data-print-hide>
         <div className="grid gap-4 sm:grid-cols-2">

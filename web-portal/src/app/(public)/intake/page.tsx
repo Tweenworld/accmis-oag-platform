@@ -1,4 +1,4 @@
-﻿"use client";
+"use client";
 
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { AlertTriangle, Phone, Printer, Search, Volume2 } from "lucide-react";
@@ -13,7 +13,6 @@ import {
   type ApiFailure,
 } from "../../../lib/api-client";
 import { detectCrisis } from "../../../lib/crisis-safeguard";
-import { getStaffToken, readTokenClaims } from "../../../lib/access-token";
 import {
   KENYA_COUNTIES,
   formatEat,
@@ -45,6 +44,10 @@ interface FieldError {
 }
 interface Receipt {
   helpFormId: string;
+  accRefNumber: string;
+  /** True until the s.53 notice is served; no deadline is shown before then. */
+  pendingDeadline: boolean;
+  crisis: boolean;
   receivedAt: string | null;
 }
 
@@ -254,21 +257,18 @@ export default function CitizenIntakePage() {
   const submit = async () => {
     setSubmitError(null);
     setServerCrisis(null);
-    const token = getStaffToken();
-    const claims = token === null ? null : readTokenClaims(token);
     const fail = (key: StringKey) => {
       setSubmitError(key);
       window.requestAnimationFrame(() => submitErrorRef.current?.focus());
     };
-    if (token === null) return fail("intake.step4.noToken");
-    if (claims?.complainantIdHash == null) return fail("intake.step4.noIdentityClaim");
 
+    // No sign-in is required (Art. 48 access to justice); the server stores no identity here.
     const body = {
       intake_channel: "ECITIZEN",
       county_code: Number.parseInt(countyCode, 10),
-      complainant_id_hash: claims.complainantIdHash,
       narrative_text: statementToSend(),
       narrative_language: lang,
+      ...(respondent?.kind === "listed" ? { respondent_advocate_id: respondent.row.advocate_id } : {}),
     };
     if (jsonBodyBytes(body) > SERVER_MAX_BODY_BYTES) return fail("intake.error.invalid");
 
@@ -277,20 +277,23 @@ export default function CitizenIntakePage() {
     setSubmitting(true);
     try {
       const result = await callApi(
-        () => api.POST("/api/v1/complaints/intake", { body, headers: { "X-Idempotency-Key": idempotencyKeyRef.current ?? "" } }),
+        () => api.POST("/api/v1/complaints/intake", { body, params: { header: { "X-Idempotency-Key": idempotencyKeyRef.current ?? "" } } }),
         intakeResponseSchema,
       );
       if (!result.ok) return fail(failureKey(result.failure));
       const data = result.data;
-      if (data.help_form_id === "") {
-        if (data.crisis_flag !== "NONE") {
-          setServerCrisis({ helpline: data.helpline_number ?? "", message: data.emergency_message ?? "" });
-          return fail("intake.error.crisisNotRegistered");
-        }
-        return fail("intake.error.noReference");
+      // A crisis submission is stored like any other; the helpline guidance is shown alongside it.
+      if (data.crisis !== undefined) {
+        setServerCrisis({ helpline: data.crisis.helpline, message: data.crisis.message ?? data.emergency_message ?? "" });
       }
       const serverDate = result.response.headers.get("date");
-      setReceipt({ helpFormId: data.help_form_id, receivedAt: serverDate === null ? null : formatEat(serverDate) });
+      setReceipt({
+        helpFormId: data.help_form_id,
+        accRefNumber: data.acc_ref_number,
+        pendingDeadline: data.registration_state === "PENDING_DEADLINE_WORKFLOW" || (data.section53_due_at ?? "") === "",
+        crisis: data.crisis !== undefined,
+        receivedAt: serverDate === null ? null : formatEat(serverDate),
+      });
       idempotencyKeyRef.current = null;
     } finally {
       setSubmitting(false);
@@ -687,7 +690,7 @@ export default function CitizenIntakePage() {
             <dl className="space-y-3">
               <div>
                 <dt className="text-base font-semibold">{t("intake.done.reference")}</dt>
-                <dd className="break-all font-mono text-2xl font-bold">{receipt.helpFormId}</dd>
+                <dd className="break-all font-mono text-2xl font-bold">{receipt.accRefNumber}</dd>
               </div>
               {receipt.receivedAt !== null && (
                 <div>
@@ -696,6 +699,8 @@ export default function CitizenIntakePage() {
                 </div>
               )}
             </dl>
+            {receipt.crisis && <p className="text-base font-semibold">{t("intake.done.crisisStored")}</p>}
+            {receipt.pendingDeadline && <p className="text-base">{t("intake.done.pending")}</p>}
             <p className="text-base">{t("intake.done.next")}</p>
             <p className="text-base">{t("intake.done.track")}</p>
           </section>
