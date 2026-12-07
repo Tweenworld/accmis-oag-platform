@@ -105,6 +105,7 @@ codegen-sqlc: ## Generate type-safe Go queries from db/queries/*.sql via sqlc
 	mkdir -p db/sqlc_schema
 	sed 's/PRIMARY KEY (rule_code, valid_period WITHOUT OVERLAPS)/PRIMARY KEY (rule_code, valid_period)/g' db/migrations/001_init_schema.sql > db/sqlc_schema/001_schema.sql
 	cp db/migrations/002_quarterly_views.sql db/sqlc_schema/002_views.sql
+	cp db/migrations/006_e2e_wiring.sql db/sqlc_schema/006_e2e_wiring.sql
 	@echo "==> Generating sqlc Go data access layer..."
 	cd services/core-go && sqlc generate
 
