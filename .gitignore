@@ -26,5 +26,6 @@ __pycache__/
 scripts/fixtures/
 
 /infra/vault-tls/
+/infra/vault-client-tls/
 .kilo
 review.md

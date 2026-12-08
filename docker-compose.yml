@@ -180,6 +180,9 @@ services:
       VAULT_HEALTH_LISTEN_ADDR: "0.0.0.0:8080"
       SEAWEED_S3_ENDPOINT: "http://seaweedfs:8333"
       SEAWEED_WORM_BUCKET: "accmis-sec106b-worm"
+      AWS_ACCESS_KEY_ID: "${SEAWEED_ACCESS_KEY_ID:-accmis-dev-s3}"
+      AWS_SECRET_ACCESS_KEY: "${SEAWEED_SECRET_ACCESS_KEY:-accmis-dev-s3-secret}"
+      AWS_EC2_METADATA_DISABLED: "true"
       OPENBAO_ADDR: "http://openbao:8200"
       OPENBAO_TOKEN: ${OPENBAO_ROOT_TOKEN:-dev_openbao_sovereign_token}
       OPENBAO_KEYRING_PATH: "${OPENBAO_KEYRING_PATH:-secret/data/accmis/crypto-vault/keyring}"

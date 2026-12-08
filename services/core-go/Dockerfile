@@ -1,8 +1,7 @@
-FROM golang:1.26-alpine AS builder
+FROM golang:1.26 AS builder
 WORKDIR /app
-COPY go.mod go.sum* ./
-RUN go mod download || true
 COPY . .
+RUN if [ ! -d vendor ]; then go mod download || true; fi
 
 FROM builder AS api
 RUN CGO_ENABLED=0 go build -o /out/api ./cmd/api
