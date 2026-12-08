@@ -454,8 +454,12 @@ const STRINGS = {
   "verify.sig.verified": { en: "Verified", sw: r("Imethibitishwa") },
   "verify.sig.failed": { en: "Failed", sw: r("Imeshindwa") },
   "verify.sig.unknown": {
-    en: "Not checked (only a QR code carries a signature)",
-    sw: r("Haijahakikiwa (msimbo wa QR pekee una sahihi)"),
+    en: "Could not be checked",
+    sw: r("Haikuweza kuhakikiwa"),
+  },
+  "verify.sig.not_checked": {
+    en: "Not checked (the register has no signature on file)",
+    sw: r("Haijahakikiwa (rejista haina sahihi iliyohifadhiwa)"),
   },
   "verify.shareTitle": { en: "Link to this check", sw: r("Kiungo cha uhakiki huu") },
 

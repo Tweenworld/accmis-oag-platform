@@ -66,17 +66,12 @@ export function proxy(request: NextRequest) {
   return response;
 }
 
-// Route-group names such as (public) never appear in URLs, so match the real paths.
+// Catch-all: every page, API path and unknown path (the 404 page) gets the headers above. A list of
+// routes was tried before and silently missed new pages (/, /sign-in, then /track served
+// `s-maxage=31536000`). Only immutable static assets are excluded; they may be cached long-term.
+// scripts/check-headers.mjs discovers pages from src/app and fails if any route lacks a header.
 export const config = {
   matcher: [
-    "/",
-    "/sign-in/:path*",
-    "/kpis/:path*",
-    "/cases/:path*",
-    "/triage/:path*",
-    "/reply/:path*",
-    "/intake/:path*",
-    "/verify/:path*",
-    "/api/:path*",
+    "/((?!_next/static/|_next/image|favicon\\.ico$|robots\\.txt$|sitemap\\.xml$|.*\\.(?:svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|webmanifest|map)$).*)",
   ],
 };

@@ -9,6 +9,7 @@
     "start": "next start -p 3000",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
+    "check:headers": "node scripts/check-headers.mjs",
     "codegen:api": "openapi-typescript ../contracts/openapi/accmis-v1.yaml -o src/types/generated/accmis-api.d.ts"
   },
   "dependencies": {

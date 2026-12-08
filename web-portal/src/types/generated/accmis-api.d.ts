@@ -114,27 +114,58 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/public/verify-cogs/{token}": {
+    "/public/cogs/verify": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /** Verify hybrid post-quantum CoGS CBOR QR token (R08) */
+        /**
+         * Public Certificate of Good Standing verification by serial or QR token (R08)
+         * @description Provide exactly one of `serial` or `token`. `unavailable` (HTTP 503) means the check could not be completed and is never reported as `not_valid`. Signature states are `verified`, `failed`, `unknown` (a check was attempted but could not be decided) and `not_checked` (the register holds no signature for this row).
+         */
         get: {
             parameters: {
-                query?: never;
-                header?: never;
-                path: {
-                    token: string;
+                query?: {
+                    serial?: string;
+                    token?: string;
                 };
+                header?: never;
+                path?: never;
                 cookie?: never;
             };
             requestBody?: never;
             responses: {
                 /** @description Verification outcome */
                 200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["CoGSVerificationResult"];
+                    };
+                };
+                /** @description Neither serial nor token supplied, or both supplied (RFC 9457) */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+                /** @description Verification rate limit exceeded (RFC 9457) */
+                429: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+                /** @description Verification temporarily unavailable; verdict is unavailable and retryable is true */
+                503: {
                     headers: {
                         [name: string]: unknown;
                     };
@@ -1091,17 +1122,28 @@ export interface components {
             match_score: number;
         };
         CoGSVerificationResult: {
-            valid: boolean;
-            certificate_serial: string;
-            p105_roll_number: string;
-            advocate_full_name?: string;
-            lsk_practising_status: string;
-            active_sanction_dtc?: string | null;
+            /** @enum {string} */
+            verdict: "valid" | "expired" | "sanctioned" | "not_valid" | "not_found" | "unavailable";
+            serial?: string;
+            advocate_name?: string;
+            roll_number?: string;
             /** Format: date-time */
-            issued_at_utc: string;
+            expires_at?: string;
             /** Format: date-time */
-            expires_at_utc: string;
+            checked_at: string;
+            ed25519: components["schemas"]["CoGSSignatureState"];
+            mldsa65: components["schemas"]["CoGSSignatureState"];
+            /** @description True when the row is demonstration data loaded by `make seed-demo`. */
+            is_demo: boolean;
+            status_text: string;
+            /** @description Only present with `unavailable`; false means a retry cannot help. */
+            retryable?: boolean;
         };
+        /**
+         * @description `not_checked` means no signature is on file for this row; `unknown` means a check was attempted but could not be decided (for example, the vault is unreachable).
+         * @enum {string}
+         */
+        CoGSSignatureState: "verified" | "failed" | "unknown" | "not_checked";
         HelpFormIntakeRequest: {
             /** @description Ignored by server; channel is derived from verified token claims. */
             intake_channel?: string;

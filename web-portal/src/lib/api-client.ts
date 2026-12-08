@@ -256,8 +256,12 @@ export const batchApproveResponseSchema = z.object({
   failed: z.number().int(),
 });
 
-/** public_verify.go response. Signatures are tri-state; "unavailable" is never "not valid". */
-const signatureState = z.enum(["verified", "failed", "unknown"]);
+/**
+ * public_verify.go response. Signatures are four-state: "not_checked" means no signature is on
+ * file, "unknown" means a check was attempted but could not be decided, and "unavailable" is
+ * never "not valid".
+ */
+const signatureState = z.enum(["verified", "failed", "unknown", "not_checked"]);
 export const COGS_VERDICTS = ["valid", "expired", "sanctioned", "not_valid", "not_found", "unavailable"] as const;
 export const cogsVerificationSchema = z.object({
   verdict: z.enum(COGS_VERDICTS),

@@ -35,6 +35,15 @@ const SIGNATURE_LABEL: Record<CoGSVerification["ed25519"], StringKey> = {
   verified: "verify.sig.verified",
   failed: "verify.sig.failed",
   unknown: "verify.sig.unknown",
+  not_checked: "verify.sig.not_checked",
+};
+
+/** Signature states reuse the portal's single status vocabulary (icon + label + colour). */
+const SIGNATURE_BADGE: Record<CoGSVerification["ed25519"], StatusState> = {
+  verified: "valid",
+  failed: "invalid",
+  unknown: "unknown",
+  not_checked: "notChecked",
 };
 
 const SERIAL_PATTERN = /^COGS-\d{4}-\d{5}$/i;
@@ -185,17 +194,25 @@ export default function VerifyCertificatePage({ searchParams }: { searchParams: 
               <h3 id={`${ids}-sig`} className="text-base font-semibold">
                 {t("verify.sig.title")}
               </h3>
-              <ul className="space-y-1 text-base">
-                <li>
-                  {t("verify.sig.ed25519")}: <strong>{t(SIGNATURE_LABEL[data.ed25519])}</strong>
+              <ul className="space-y-2 text-base">
+                <li className="flex flex-wrap items-center gap-2">
+                  <span>{t("verify.sig.ed25519")}</span>
+                  <StatusBadge
+                    state={SIGNATURE_BADGE[data.ed25519]}
+                    label={t(SIGNATURE_LABEL[data.ed25519])}
+                  />
                 </li>
-                <li>
-                  {t("verify.sig.mldsa65")}: <strong>{t(SIGNATURE_LABEL[data.mldsa65])}</strong>
+                <li className="flex flex-wrap items-center gap-2">
+                  <span>{t("verify.sig.mldsa65")}</span>
+                  <StatusBadge
+                    state={SIGNATURE_BADGE[data.mldsa65]}
+                    label={t(SIGNATURE_LABEL[data.mldsa65])}
+                  />
                 </li>
               </ul>
             </section>
           )}
-          {outcome.verdict === "unavailable" && (
+          {outcome.verdict === "unavailable" && data?.retryable !== false && (
             <button
               type="button"
               onClick={retry}
