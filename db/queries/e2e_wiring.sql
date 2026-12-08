@@ -13,6 +13,7 @@ SELECT
     c.expires_at,
     c.is_demo,
     c.qr_cbor_signature_hex,
+    c.qr_cbor_base45_token,
     a.full_name,
     a.p105_roll_number,
     a.lsk_practising_status,

@@ -8,7 +8,7 @@ COMPOSE := docker compose -f docker-compose.yml
 PG_EXEC := $(COMPOSE) exec -T -e PGPASSWORD=$${POSTGRES_SUPERUSER_PASSWORD:-dev_sovereign_pg18_secret} postgres psql -U postgres -d accmis_sovereign -v ON_ERROR_STOP=1
 
 .PHONY: help up down restart logs ps \
-        init-infra migrate seed demo-reset \
+        init-infra gen-dev-tls migrate seed seed-demo demo-reset \
         bootstrap-models generate-fixtures \
         codegen codegen-sqlc codegen-proto codegen-openapi \
         lint lint-go lint-rust lint-python lint-web \
@@ -37,25 +37,10 @@ ps: ## Display running container health status
 	$(COMPOSE) ps
 
 init-infra: ## Bootstrap Keycloak DB, app role password, OpenBao KMS Transit keys, and SeaweedFS WORM bucket
-	@echo "==> Waiting for PostgreSQL 18.7 readiness..."
-	@retries=30; last_err=""; \
-	until last_err=$$($(COMPOSE) exec -T postgres pg_isready -U postgres -d accmis_sovereign 2>&1); do \
-		retries=$$((retries - 1)); \
-		if [ $$retries -le 0 ]; then \
-			echo "ERROR: PostgreSQL 18.7 not ready after 30s: $$last_err" >&2; \
-			exit 1; \
-		fi; \
-		sleep 1; \
-	done
-	@echo "==> Ensuring keycloak_iam database exists..."
-	@$(PG_EXEC) -tc "SELECT 1 FROM pg_database WHERE datname = 'keycloak_iam'" | grep -q 1 || \
-		$(PG_EXEC) -c "CREATE DATABASE keycloak_iam;"
-	@echo "==> Provisioning accmis_app_user password from APP_DB_PASSWORD..."
-	@printf "%s\n" "ALTER ROLE accmis_app_user WITH PASSWORD :'app_pw';" | $(PG_EXEC) -v app_pw="$${APP_DB_PASSWORD:-dev_app_rls_secret}"
-	@if [ -f ./infra/openbao/init-kms.sh ]; then \
-		echo "==> Initializing OpenBao Transit KMS & PQC keys..."; \
-		bash ./infra/openbao/init-kms.sh; \
-	fi
+	@COMPOSE="$(COMPOSE)" bash ./scripts/init-stack.sh
+
+gen-dev-tls: ## Generate git-ignored development mTLS material for the vault and Go client
+	@bash ./scripts/gen-dev-tls.sh
 
 # 2. DATABASE MIGRATIONS, KENYAN BASELINE SEEDING & INSTANT DEMO R
 
@@ -66,13 +51,40 @@ migrate: ## Apply PostgreSQL 18.7 kernel DDL migrations & quarterly KPI material
 		cat "$$f" | $(PG_EXEC) || exit 1; \
 	done
 
-seed: ## Load Kenyan baseline data (47 counties, 13 SOPPEC codes, Q1 KPIs, DTC sanctions)
-	@echo "==> Seeding Kenyan statutory baseline & Slide 7 Q1 FY 2026/27 metrics..."
+seed: ## Load reference data only (47 counties, statutory rules). Demo rows are NOT loaded.
+	@echo "==> Seeding reference data (counties + statutory rules)..."
 	@for f in $$(ls -1 db/seed/*.sql | sort); do \
 		echo "    -> Seeding $$f"; \
 		cat "$$f" | $(PG_EXEC); \
 	done
-	@$(PG_EXEC) -c "REFRESH MATERIALIZED VIEW CONCURRENTLY mv_quarterly_acc_scorecard;" 2>/dev/null || true
+
+seed-demo: ## Load demo-only rows (refuses unless DEMO_MODE=true and ENV != production)
+	@if [ "$${DEMO_MODE:-}" != "true" ]; then \
+		echo "ERROR: make seed-demo requires DEMO_MODE=true (demo data must never be loaded by accident)." >&2; \
+		exit 1; \
+	fi
+	@if [ "$$(printf '%s' "$${ENV:-}" | tr '[:upper:]' '[:lower:]')" = "production" ]; then \
+		echo "ERROR: make seed-demo refuses to run with ENV=production." >&2; \
+		exit 1; \
+	fi
+	@test -d db/seeds/demo || { echo "ERROR: db/seeds/demo/ is missing" >&2; exit 1; }
+	@echo "==> Loading DEMO-ONLY rows (DEMO_MODE=true, ENV=$${ENV:-demo})..."
+	@for f in $$(ls -1 db/seeds/demo/*.sql | sort); do \
+		echo "    -> Seeding $$f"; \
+		cat "$$f" | $(PG_EXEC); \
+	done
+	@echo "==> Demo rows now present (all is_demo = true):"
+	@$(PG_EXEC) -c "SELECT 'staff_officers' AS table_name, count(*) FROM staff_officers WHERE is_demo \
+UNION ALL SELECT 'advocates', count(*) FROM advocates WHERE is_demo \
+UNION ALL SELECT 'advocate_sanctions', count(*) FROM advocate_sanctions WHERE is_demo \
+UNION ALL SELECT 'officer_conflict_registry', count(*) FROM officer_conflict_registry WHERE is_demo \
+UNION ALL SELECT 'outreach_events', count(*) FROM outreach_events WHERE is_demo \
+UNION ALL SELECT 'help_forms', count(*) FROM help_forms WHERE is_demo \
+UNION ALL SELECT 'complaints', count(*) FROM complaints WHERE is_demo \
+UNION ALL SELECT 'complaint_allegations', count(*) FROM complaint_allegations WHERE is_demo \
+UNION ALL SELECT 'ihadr_mediation_notes', count(*) FROM ihadr_mediation_notes WHERE is_demo \
+UNION ALL SELECT 'recovery_ledger_entries', count(*) FROM recovery_ledger_entries WHERE is_demo \
+UNION ALL SELECT 'cogs_requests', count(*) FROM cogs_requests WHERE is_demo;"
 
 bootstrap-models: ## Download air-gapped AI weights (online) and sync them into the ai_models_cache volume
 	@bash ./scripts/bootstrap_models.sh
@@ -88,11 +100,12 @@ FIXTURE_FLAGS ?= --self-test
 generate-fixtures: ## Regenerate synthetic M-Pesa/PDF fixtures and self-test OCR (FIXTURE_FLAGS="--self-test --forensics-only" without weights)
 	@python3 scripts/generate_synthetic_receipts.py $(FIXTURE_FLAGS)
 
-demo-reset: ## Wipe transient demo mutations and restore exact Q1 baseline in <5 seconds
-	@echo "==> Resetting ACCMIS database to clean December 11 live demo baseline..."
+demo-reset: ## Wipe transient demo mutations and restore the exact Q1 demo baseline
+	@echo "==> Resetting ACCMIS database to a clean December 11 demo baseline..."
 	@$(PG_EXEC) -c "DROP SCHEMA public CASCADE; CREATE SCHEMA public; GRANT ALL ON SCHEMA public TO postgres; GRANT ALL ON SCHEMA public TO public;"
 	@$(MAKE) migrate
 	@$(MAKE) seed
+	@DEMO_MODE=true $(MAKE) seed-demo
 	@$(COMPOSE) exec -T valkey valkey-cli -a $${VALKEY_PASSWORD:-dev_valkey_secret} FLUSHALL >/dev/null
 	@echo "==> Demo state restored cleanly."
 
@@ -107,6 +120,7 @@ codegen-sqlc: ## Generate type-safe Go queries from db/queries/*.sql via sqlc
 	cp db/migrations/002_quarterly_views.sql db/sqlc_schema/002_views.sql
 	cp db/migrations/006_e2e_wiring.sql db/sqlc_schema/006_e2e_wiring.sql
 	cp db/migrations/007_slice1_hardening.sql db/sqlc_schema/007_slice1_hardening.sql
+	cp db/migrations/008_slice2b.sql db/sqlc_schema/008_slice2b.sql
 	@echo "==> Generating sqlc Go data access layer..."
 	cd services/core-go && sqlc generate
 

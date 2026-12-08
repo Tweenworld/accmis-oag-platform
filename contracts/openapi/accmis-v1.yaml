@@ -135,27 +135,43 @@ components:
 
     CoGSVerificationResult:
       type: object
-      required: [valid, certificate_serial, p105_roll_number, lsk_practising_status, issued_at_utc, expires_at_utc]
+      required: [verdict, checked_at, ed25519, mldsa65, is_demo, status_text]
       properties:
-        valid:
-          type: boolean
-        certificate_serial:
+        verdict:
+          type: string
+          enum: [valid, expired, sanctioned, not_valid, not_found, unavailable]
+        serial:
           type: string
           pattern: '^COGS-\d{4}-\d{5}$'
-        p105_roll_number:
+        advocate_name:
           type: string
-        advocate_full_name:
+        roll_number:
           type: string
-        lsk_practising_status:
-          type: string
-        active_sanction_dtc:
-          type: [string, "null"]
-        issued_at_utc:
+        expires_at:
           type: string
           format: date-time
-        expires_at_utc:
+        checked_at:
           type: string
           format: date-time
+        ed25519:
+          $ref: "#/components/schemas/CoGSSignatureState"
+        mldsa65:
+          $ref: "#/components/schemas/CoGSSignatureState"
+        is_demo:
+          type: boolean
+          description: True when the row is demonstration data loaded by `make seed-demo`.
+        status_text:
+          type: string
+        retryable:
+          type: boolean
+          description: Only present with `unavailable`; false means a retry cannot help.
+
+    CoGSSignatureState:
+      type: string
+      enum: [verified, failed, unknown, not_checked]
+      description: >
+        `not_checked` means no signature is on file for this row; `unknown` means a check
+        was attempted but could not be decided (for example, the vault is unreachable).
 
     HelpFormIntakeRequest:
       type: object
@@ -431,19 +447,50 @@ paths:
                 items:
                   $ref: "#/components/schemas/AdvocateSearchResult"
 
-  /public/verify-cogs/{token}:
+  /public/cogs/verify:
     get:
-      summary: Verify hybrid post-quantum CoGS CBOR QR token (R08)
+      summary: Public Certificate of Good Standing verification by serial or QR token (R08)
+      description: >
+        Provide exactly one of `serial` or `token`. `unavailable` (HTTP 503) means the
+        check could not be completed and is never reported as `not_valid`. Signature
+        states are `verified`, `failed`, `unknown` (a check was attempted but could not
+        be decided) and `not_checked` (the register holds no signature for this row).
       security: []
       parameters:
-        - name: token
-          in: path
-          required: true
+        - name: serial
+          in: query
+          required: false
           schema:
             type: string
+            maxLength: 32
+            pattern: '^COGS-\d{4}-\d{5}$'
+        - name: token
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 4096
       responses:
         "200":
           description: Verification outcome
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CoGSVerificationResult"
+        "400":
+          description: Neither serial nor token supplied, or both supplied (RFC 9457)
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "429":
+          description: Verification rate limit exceeded (RFC 9457)
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "503":
+          description: Verification temporarily unavailable; verdict is unavailable and retryable is true
           content:
             application/json:
               schema:
