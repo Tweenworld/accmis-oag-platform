@@ -41,6 +41,7 @@ type AdvocateSanction struct {
 	ReinstatementOrderRef pgtype.Text `json:"reinstatement_order_ref"`
 	GazetteNoticeRef      pgtype.Text `json:"gazette_notice_ref"`
 	CreatedAt             time.Time   `json:"created_at"`
+	IsDemo                bool        `json:"is_demo"`
 }
 
 type AiJob struct {
@@ -103,6 +104,7 @@ type CogsRequest struct {
 	ExpiresAt          *time.Time      `json:"expires_at"`
 	CreatedAt          time.Time       `json:"created_at"`
 	IsDemo             bool            `json:"is_demo"`
+	QrCborBase45Token  pgtype.Text     `json:"qr_cbor_base45_token"`
 }
 
 type CommissionSittingOrder struct {
@@ -304,6 +306,7 @@ type OfficerConflictRegistry struct {
 	LawFirmRegNo   pgtype.Text   `json:"law_firm_reg_no"`
 	ConflictReason string        `json:"conflict_reason"`
 	DeclaredAt     time.Time     `json:"declared_at"`
+	IsDemo         bool          `json:"is_demo"`
 }
 
 type Outbox struct {
@@ -325,6 +328,7 @@ type OutreachEvent struct {
 	Topic           string      `json:"topic"`
 	AttendeeCount   int32       `json:"attendee_count"`
 	CreatedAt       time.Time   `json:"created_at"`
+	IsDemo          bool        `json:"is_demo"`
 }
 
 type RecoveryLedgerEntry struct {
@@ -355,6 +359,7 @@ type StaffOfficer struct {
 	MaxTraumaCap           int32     `json:"max_trauma_cap"`
 	IsActive               bool      `json:"is_active"`
 	CreatedAt              time.Time `json:"created_at"`
+	IsDemo                 bool      `json:"is_demo"`
 }
 
 type StatutoryRulesBitemporal struct {

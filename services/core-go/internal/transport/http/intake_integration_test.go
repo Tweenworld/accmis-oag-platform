@@ -3,6 +3,7 @@ package httptransport
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -50,7 +51,10 @@ func postIntake(router http.Handler, key, body, ip string) *httptest.ResponseRec
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/complaints/intake", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Idempotency-Key", key)
-	req.Header.Set("X-Forwarded-For", ip)
+	// The TCP peer is the client. The forwarding header is present but must be
+	// ignored: TRUSTED_PROXY_CIDRS is unset, so nothing in front of us is trusted.
+	req.RemoteAddr = net.JoinHostPort(ip, "40123")
+	req.Header.Set("X-Forwarded-For", "203.0.113.250")
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	return w

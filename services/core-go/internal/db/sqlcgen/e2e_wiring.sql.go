@@ -234,6 +234,7 @@ SELECT
     c.expires_at,
     c.is_demo,
     c.qr_cbor_signature_hex,
+    c.qr_cbor_base45_token,
     a.full_name,
     a.p105_roll_number,
     a.lsk_practising_status,
@@ -254,6 +255,7 @@ type GetCoGSVerificationBySerialRow struct {
 	ExpiresAt           *time.Time  `json:"expires_at"`
 	IsDemo              bool        `json:"is_demo"`
 	QrCborSignatureHex  pgtype.Text `json:"qr_cbor_signature_hex"`
+	QrCborBase45Token   pgtype.Text `json:"qr_cbor_base45_token"`
 	FullName            string      `json:"full_name"`
 	P105RollNumber      string      `json:"p105_roll_number"`
 	LskPractisingStatus string      `json:"lsk_practising_status"`
@@ -276,6 +278,7 @@ func (q *Queries) GetCoGSVerificationBySerial(ctx context.Context, certificateSe
 		&i.ExpiresAt,
 		&i.IsDemo,
 		&i.QrCborSignatureHex,
+		&i.QrCborBase45Token,
 		&i.FullName,
 		&i.P105RollNumber,
 		&i.LskPractisingStatus,

@@ -103,16 +103,16 @@ type publicTrackerResponse struct {
 func RegisterPublicTrackerRoutes(api huma.API, pool *pgxpool.Pool, tracker *identity.TrackingCodeDeriver) {
 	byIP := ratelimit.New(20, time.Minute)
 	failures := newFailureDelayTracker()
+	resolver := clientIPResolverFromEnv()
 
 	huma.Register(api, huma.Operation{
 		OperationID: "track-public-complaint",
+		Middlewares: huma.Middlewares{resolver.Middleware},
 		Method:      http.MethodPost,
 		Path:        "/api/v1/public/complaints/track",
 		Summary:     "Look up minimal public stage of a complaint using reference and tracking code",
 	}, func(ctx context.Context, in *struct {
-		XForwardedFor string `header:"X-Forwarded-For"`
-		XRealIP       string `header:"X-Real-Ip"`
-		Body          struct {
+		Body struct {
 			Ref  string `json:"ref" minLength:"3" maxLength:"64" required:"true"`
 			Code string `json:"code" minLength:"6" maxLength:"32" required:"true"`
 		}
@@ -124,7 +124,7 @@ func RegisterPublicTrackerRoutes(api huma.API, pool *pgxpool.Pool, tracker *iden
 			)
 		}
 
-		ipKey := clientKey(in.XForwardedFor, in.XRealIP)
+		ipKey := clientKey(ctx)
 		if !byIP.Allow(ipKey) {
 			return nil, huma.ErrorWithHeaders(
 				huma.Error429TooManyRequests("tracker rate limit exceeded"),

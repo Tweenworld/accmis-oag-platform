@@ -31,10 +31,10 @@ const (
 )
 
 type intakeCrisisBody struct {
-	Flag     string `json:"flag"`
-	Helpline string `json:"helpline"`
+	Flag      string `json:"flag"`
+	Helpline  string `json:"helpline"`
 	Emergency string `json:"emergency"`
-	Message  string `json:"message,omitempty"`
+	Message   string `json:"message,omitempty"`
 }
 
 type intakeResponseBody struct {
@@ -68,18 +68,17 @@ func RegisterIntakeRoutes(
 	auth ActorAuth,
 ) {
 	byClient := ratelimit.New(10, 24*time.Hour)
+	resolver := clientIPResolverFromEnv()
 
 	huma.Register(api, huma.Operation{
 		OperationID:   "submit-help-form-intake",
-		Middlewares:   huma.Middlewares{auth.optionalActor(api)},
+		Middlewares:   huma.Middlewares{auth.optionalActor(api), resolver.Middleware},
 		Method:        http.MethodPost,
 		Path:          "/api/v1/complaints/intake",
 		DefaultStatus: http.StatusCreated,
 		Summary:       "Register a complaint (public or walk-in) with idempotency, crisis guard and outbox",
 	}, func(ctx context.Context, in *struct {
 		IdempotencyKey string `header:"X-Idempotency-Key" minLength:"8" maxLength:"200" required:"true"`
-		XForwardedFor  string `header:"X-Forwarded-For"`
-		XRealIP        string `header:"X-Real-Ip"`
 		Body           struct {
 			IntakeChannel        string                  `json:"intake_channel,omitempty" doc:"Ignored; channel is derived from verified token claims"`
 			OfficeRegionID       string                  `json:"office_region_id,omitempty" maxLength:"32"`
@@ -106,7 +105,7 @@ func RegisterIntakeRoutes(
 		if len([]rune(in.Body.NarrativeText)) > intakeMaxNarrativeRunes {
 			return nil, huma.Error400BadRequest("narrative_text exceeds the 20000 character limit")
 		}
-		if !byClient.Allow(clientKey(in.XForwardedFor, in.XRealIP)) {
+		if !byClient.Allow(clientKey(ctx)) {
 			return nil, huma.Error429TooManyRequests("intake rate limit exceeded")
 		}
 
@@ -234,10 +233,10 @@ func RegisterIntakeRoutes(
 			}
 
 			helpForm, err := q.CreateHelpForm(ctx, sqlcgen.CreateHelpFormParams{
-				IntakeChannel:               derivedChannel,
-				OfficeRegionID:              region,
-				CountyCode:                  pgtype.Int4{Int32: in.Body.CountyCode, Valid: true},
-				ComplainantIDHash:           digest,
+				IntakeChannel:     derivedChannel,
+				OfficeRegionID:    region,
+				CountyCode:        pgtype.Int4{Int32: in.Body.CountyCode, Valid: true},
+				ComplainantIDHash: digest,
 				// No PII is collected on this path; the envelope is intentionally empty
 				// rather than a placeholder string that could be mistaken for ciphertext.
 				ComplainantPiiEnc:           []byte{},
@@ -278,19 +277,19 @@ func RegisterIntakeRoutes(
 			}
 
 			complaint, err := q.RegisterComplaintFromHelpForm(ctx, sqlcgen.RegisterComplaintFromHelpFormParams{
-				AccRefNumber:            accRef,
-				HelpFormID:              helpForm.HelpFormID,
-				PrimaryAdvocateID:       advocate,
-				OfficeRegionID:          region,
-				CountyCode:              pgtype.Int4{Int32: in.Body.CountyCode, Valid: true},
-				CurrentState:            "REGISTERED",
-				SecurityTier:            "STANDARD",
-				EthicalWallPanelSubs:    []string{},
-				IncidentDate:            incidentDate,
-				IncidentAgeYears:        decimal.Zero,
-				IsHighDistressCase:      crisis.Flag != domain.CrisisNone,
-				IsDemo:                  false,
-				TrackingKeyVersion:      tracker.Version(),
+				AccRefNumber:         accRef,
+				HelpFormID:           helpForm.HelpFormID,
+				PrimaryAdvocateID:    advocate,
+				OfficeRegionID:       region,
+				CountyCode:           pgtype.Int4{Int32: in.Body.CountyCode, Valid: true},
+				CurrentState:         "REGISTERED",
+				SecurityTier:         "STANDARD",
+				EthicalWallPanelSubs: []string{},
+				IncidentDate:         incidentDate,
+				IncidentAgeYears:     decimal.Zero,
+				IsHighDistressCase:   crisis.Flag != domain.CrisisNone,
+				IsDemo:               false,
+				TrackingKeyVersion:   tracker.Version(),
 			})
 			if err != nil {
 				return dbError("register complaint", err)
@@ -306,12 +305,12 @@ func RegisterIntakeRoutes(
 					c = raw
 				}
 				if _, err := q.InsertComplaintAllegation(ctx, sqlcgen.InsertComplaintAllegationParams{
-					ComplaintID:   complaint.ComplaintID,
-					CountNumber:   int32(i + 1),
-					SoppecCode:    allegation.SoppecCode,
+					ComplaintID:     complaint.ComplaintID,
+					CountNumber:     int32(i + 1),
+					SoppecCode:      allegation.SoppecCode,
 					ClaimedCurrency: c,
-					ClaimedAmount: amounts[i],
-					IsDemo:        false,
+					ClaimedAmount:   amounts[i],
+					IsDemo:          false,
 				}); err != nil {
 					return dbError("insert complaint allegation", err)
 				}
@@ -335,9 +334,9 @@ func RegisterIntakeRoutes(
 			}
 
 			payload, err := json.Marshal(map[string]string{
-				"complaint_id":      complaint.ComplaintID.String(),
-				"acc_ref_number":    accRef,
-				"section53_due_at":  dueAt,
+				"complaint_id":     complaint.ComplaintID.String(),
+				"acc_ref_number":   accRef,
+				"section53_due_at": dueAt,
 			})
 			if err != nil {
 				return internalError("encode outbox payload", err)

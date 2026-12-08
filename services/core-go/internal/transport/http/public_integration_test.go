@@ -23,18 +23,25 @@ import (
 // fakeVault implements only the RPCs these routes call; any other call panics on the nil interface.
 type fakeVault struct {
 	vaultpb.SovereignVaultServiceClient
-	down        bool
-	tokenSerial string
-	tokenValid  bool
-	scrubCalls  int
-	lastScrub   *vaultpb.ScrubAggregateMetricsRequest
+	down          bool
+	tokenSerial   string
+	tokenValid    bool
+	tokenValidity map[string]bool
+	verifyCalls   int
+	scrubCalls    int
+	lastScrub     *vaultpb.ScrubAggregateMetricsRequest
 }
 
-func (f *fakeVault) VerifyCoGSQRToken(_ context.Context, _ *vaultpb.VerifyCoGSQRTokenRequest, _ ...grpc.CallOption) (*vaultpb.VerifyCoGSQRTokenResponse, error) {
+func (f *fakeVault) VerifyCoGSQRToken(_ context.Context, in *vaultpb.VerifyCoGSQRTokenRequest, _ ...grpc.CallOption) (*vaultpb.VerifyCoGSQRTokenResponse, error) {
+	f.verifyCalls++
 	if f.down {
 		return nil, errors.New("vault unreachable")
 	}
-	return &vaultpb.VerifyCoGSQRTokenResponse{CryptographicSignatureValid: f.tokenValid, CertificateSerial: f.tokenSerial}, nil
+	valid := f.tokenValid
+	if v, ok := f.tokenValidity[in.GetQrCborBase45Token()]; ok {
+		valid = v
+	}
+	return &vaultpb.VerifyCoGSQRTokenResponse{CryptographicSignatureValid: valid, CertificateSerial: f.tokenSerial}, nil
 }
 
 // ScrubAggregateMetrics mimics the Rust scrubber's contract: k>=5 suppression of cells.
@@ -103,10 +110,10 @@ func TestPublicVerifyIntegration(t *testing.T) {
 		sanction    bool
 	}
 	fixtures := []fixture{
-		{"APPROVED", "ACTIVE", "NOW() + INTERVAL '30 days'", false},  // valid
-		{"APPROVED", "ACTIVE", "NOW() - INTERVAL '1 day'", false},    // expired
-		{"APPROVED", "ACTIVE", "NOW() + INTERVAL '30 days'", true},   // sanctioned
-		{"REVOKED", "ACTIVE", "NOW() + INTERVAL '30 days'", false},   // not_valid
+		{"APPROVED", "ACTIVE", "NOW() + INTERVAL '30 days'", false}, // valid
+		{"APPROVED", "ACTIVE", "NOW() - INTERVAL '1 day'", false},   // expired
+		{"APPROVED", "ACTIVE", "NOW() + INTERVAL '30 days'", true},  // sanctioned
+		{"REVOKED", "ACTIVE", "NOW() + INTERVAL '30 days'", false},  // not_valid
 	}
 	for i, f := range fixtures {
 		var advocateID string
@@ -140,6 +147,9 @@ func TestPublicVerifyIntegration(t *testing.T) {
 		if body["is_demo"] != true {
 			t.Errorf("serial %d: demo row not flagged", i)
 		}
+		if body["ed25519"] != SignatureNotChecked || body["mldsa65"] != SignatureNotChecked {
+			t.Errorf("serial %d: unsigned row must report not_checked, got %v/%v", i, body["ed25519"], body["mldsa65"])
+		}
 		if _, leaked := body["rationale"]; leaked {
 			t.Errorf("serial %d: rationale must not be public", i)
 		}
@@ -169,6 +179,100 @@ func TestPublicVerifyIntegration(t *testing.T) {
 	RegisterPublicVerifyRoutes(humachi.New(brokenRouter, huma.DefaultConfig("test", "1")), nil, nil)
 	if code, body := get(brokenRouter, "/api/v1/public/cogs/verify?serial="+serial(0)); code != http.StatusServiceUnavailable || body["verdict"] != VerdictUnavailable {
 		t.Errorf("database outage: got %d %v, want 503 unavailable", code, body)
+	}
+}
+
+func TestPublicVerifySignatureStates(t *testing.T) {
+	pool := publicTestPool(t)
+	ctx := t.Context()
+	year := 2080 + rand.IntN(9)
+	base := rand.IntN(70000) + 1000
+	serial := func(i int) string { return fmt.Sprintf("COGS-%d-%05d", year, base+i) }
+	roll := func(i int) string { return fmt.Sprintf("P.105/%d/%02d", 80000+base%9000+i, 26) }
+
+	insert := func(i int, signed bool, token string) {
+		var advocateID string
+		if err := pool.QueryRow(ctx, `INSERT INTO advocates (p105_roll_number, full_name, registered_email, registered_phone, lsk_practising_status, is_demo)
+			VALUES ($1, $2, 'synthetic@example.invalid', '+254700000000', 'ACTIVE', true) RETURNING advocate_id::text`,
+			roll(i), fmt.Sprintf("Synthetic Signature State %d", i)).Scan(&advocateID); err != nil {
+			t.Fatal(err)
+		}
+		var signature any
+		if signed {
+			signature = "deadbeef"
+		}
+		var storedToken any
+		if token != "" {
+			storedToken = token
+		}
+		if _, err := pool.Exec(ctx, `INSERT INTO cogs_requests (
+				advocate_id, certificate_serial, ecitizen_payment_ref, status,
+				issued_at, expires_at, qr_cbor_signature_hex, qr_cbor_base45_token, is_demo
+			) VALUES ($1, $2, $3, 'APPROVED', NOW() - INTERVAL '1 day', NOW() + INTERVAL '30 days', $4, $5, true)`,
+			advocateID, serial(i), "SYNTH-SIG-"+serial(i), signature, storedToken); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	insert(0, false, "")               // unsigned register row
+	insert(1, true, "STORED-GOOD")     // signed, the vault accepts it
+	insert(2, true, "STORED-TAMPERED") // signed, one stored byte flipped => vault rejects
+
+	vault := &fakeVault{tokenValidity: map[string]bool{"STORED-GOOD": true, "STORED-TAMPERED": false}}
+	router := chi.NewMux()
+	RegisterPublicVerifyRoutes(humachi.New(router, huma.DefaultConfig("test", "1")), pool, vault)
+
+	// 1. Unsigned serial: register status, both signatures not_checked, no vault call.
+	code, body := get(router, "/api/v1/public/cogs/verify?serial="+serial(0))
+	if code != http.StatusOK || body["verdict"] != VerdictValid ||
+		body["ed25519"] != SignatureNotChecked || body["mldsa65"] != SignatureNotChecked {
+		t.Fatalf("unsigned serial: got %d %v, want 200 valid not_checked", code, body)
+	}
+	if vault.verifyCalls != 0 {
+		t.Fatalf("unsigned serial called the vault %d time(s), want 0", vault.verifyCalls)
+	}
+
+	// 2. Signed serial: the vault is consulted and reports both signatures verified.
+	code, body = get(router, "/api/v1/public/cogs/verify?serial="+serial(1))
+	if code != http.StatusOK || body["verdict"] != VerdictValid ||
+		body["ed25519"] != SignatureVerified || body["mldsa65"] != SignatureVerified {
+		t.Fatalf("signed serial: got %d %v, want 200 verified/verified", code, body)
+	}
+	if vault.verifyCalls != 1 {
+		t.Fatalf("signed serial used %d vault call(s), want 1", vault.verifyCalls)
+	}
+
+	// 3. Tampered stored signature: failed, and the verdict is never "valid".
+	code, body = get(router, "/api/v1/public/cogs/verify?serial="+serial(2))
+	if code != http.StatusOK || body["verdict"] != VerdictNotValid ||
+		body["ed25519"] != SignatureFailed || body["mldsa65"] != SignatureFailed {
+		t.Fatalf("tampered serial: got %d %v, want 200 not_valid failed/failed", code, body)
+	}
+
+	// 4. Vault down: a signed row is 503 unavailable (never a verdict); an unsigned row still works.
+	vault.down = true
+	code, body = get(router, "/api/v1/public/cogs/verify?serial="+serial(1))
+	if code != http.StatusServiceUnavailable || body["verdict"] != VerdictUnavailable ||
+		body["retryable"] != true || body["ed25519"] != SignatureUnknown {
+		t.Fatalf("signed serial with vault down: got %d %v, want 503 unavailable retryable unknown", code, body)
+	}
+	code, body = get(router, "/api/v1/public/cogs/verify?serial="+serial(0))
+	if code != http.StatusOK || body["verdict"] != VerdictValid ||
+		body["ed25519"] != SignatureNotChecked || body["mldsa65"] != SignatureNotChecked {
+		t.Fatalf("unsigned serial with vault down: got %d %v, want 200 not_checked", code, body)
+	}
+
+	// 5. No vault client at all: unsigned works, signed is unavailable, token form is unavailable.
+	noVaultRouter := chi.NewMux()
+	RegisterPublicVerifyRoutes(humachi.New(noVaultRouter, huma.DefaultConfig("test", "1")), pool, nil)
+	if code, body := get(noVaultRouter, "/api/v1/public/cogs/verify?serial="+serial(0)); code != http.StatusOK || body["ed25519"] != SignatureNotChecked {
+		t.Fatalf("unsigned serial without vault client: got %d %v, want 200 not_checked", code, body)
+	}
+	if code, body := get(noVaultRouter, "/api/v1/public/cogs/verify?serial="+serial(1)); code != http.StatusServiceUnavailable || body["verdict"] != VerdictUnavailable {
+		t.Fatalf("signed serial without vault client: got %d %v, want 503 unavailable", code, body)
+	}
+	if code, body := get(noVaultRouter, "/api/v1/public/cogs/verify?token=STORED-GOOD"); code != http.StatusServiceUnavailable {
+		t.Fatalf("token without vault client: got %d %v, want 503", code, body)
 	}
 }
 

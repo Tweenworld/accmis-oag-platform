@@ -26,11 +26,16 @@ const (
 	VerdictUnavailable = "unavailable"
 )
 
-// Signature check results are tri-state; a boolean would turn vault downtime into "false".
+// Signature check results. A boolean would turn "no signature on file" and vault
+// downtime into "false", so four states are used:
+//   - not_checked: nothing is signed on file, so no check was attempted;
+//   - unknown:     a check was attempted and could not be decided;
+//   - verified / failed: the vault decided the signature.
 const (
-	SignatureVerified = "verified"
-	SignatureFailed   = "failed"
-	SignatureUnknown  = "unknown"
+	SignatureVerified   = "verified"
+	SignatureFailed     = "failed"
+	SignatureUnknown    = "unknown"
+	SignatureNotChecked = "not_checked"
 )
 
 var eastAfricaTime = time.FixedZone("EAT", 3*60*60)
@@ -75,41 +80,29 @@ func publicStatusText(verdict string) string {
 	}
 }
 
-func clientKey(forwardedFor, realIP string) string {
-	if forwarded := strings.TrimSpace(forwardedFor); forwarded != "" {
-		first := strings.TrimSpace(strings.Split(forwarded, ",")[0])
-		if first != "" {
-			return first
-		}
-	}
-	if ip := strings.TrimSpace(realIP); ip != "" {
-		return ip
-	}
-	// Kong always sets one of the headers above. The shared bucket only exists so a direct
-	// connection cannot bypass the limit entirely.
-	return "unattributed"
-}
-
 // RegisterPublicVerifyRoutes mounts the single public CoGS verifier endpoint.
 // A separate registration keeps the existing route table (and its tests) unchanged.
 func RegisterPublicVerifyRoutes(api huma.API, pool *pgxpool.Pool, vault vaultpb.SovereignVaultServiceClient) {
 	byClient := ratelimit.New(60, time.Minute)
 	bySerial := ratelimit.New(20, time.Minute)
+	resolver := clientIPResolverFromEnv()
 
 	huma.Register(api, huma.Operation{
 		OperationID: "verify-cogs-public",
+		Middlewares: huma.Middlewares{resolver.Middleware},
 		Method:      http.MethodGet,
 		Path:        "/api/v1/public/cogs/verify",
 		Summary:     "Public Certificate of Good Standing verification (serial or QR token)",
 	}, func(ctx context.Context, in *struct {
-		Serial        string `query:"serial" maxLength:"32" doc:"e.g. COGS-2026-00097"`
-		Token         string `query:"token" maxLength:"4096" doc:"CBOR Base45 QR token"`
-		XForwardedFor string `header:"X-Forwarded-For"`
-		XRealIP       string `header:"X-Real-Ip"`
+		Serial string `query:"serial" maxLength:"32" doc:"e.g. COGS-2026-00097"`
+		Token  string `query:"token" maxLength:"4096" doc:"CBOR Base45 QR token"`
 	}) (*verifyOutput, error) {
-		key := clientKey(in.XForwardedFor, in.XRealIP)
+		key := clientKey(ctx)
 		checkedAt := time.Now().In(eastAfricaTime).Format(time.RFC3339)
-		unavailable := func() (*verifyOutput, error) {
+
+		// unavailable never carries a verdict: an outage must not read as "not valid".
+		// retryable is false when no retry can help (a signed row with no stored token).
+		unavailable := func(retryable bool) (*verifyOutput, error) {
 			return &verifyOutput{
 				Status: http.StatusServiceUnavailable,
 				Body: cogsVerifyBody{
@@ -118,9 +111,18 @@ func RegisterPublicVerifyRoutes(api huma.API, pool *pgxpool.Pool, vault vaultpb.
 					Ed25519:    SignatureUnknown,
 					MLDSA65:    SignatureUnknown,
 					StatusText: publicStatusText(VerdictUnavailable),
-					Retryable:  true,
+					Retryable:  retryable,
 				},
 			}, nil
+		}
+		verdictOnly := func(verdict, ed25519, mldsa65 string) (*verifyOutput, error) {
+			return &verifyOutput{Status: http.StatusOK, Body: cogsVerifyBody{
+				Verdict:    verdict,
+				CheckedAt:  checkedAt,
+				Ed25519:    ed25519,
+				MLDSA65:    mldsa65,
+				StatusText: publicStatusText(verdict),
+			}}, nil
 		}
 
 		if !byClient.Allow(key) {
@@ -138,7 +140,7 @@ func RegisterPublicVerifyRoutes(api huma.API, pool *pgxpool.Pool, vault vaultpb.
 
 		if fromToken {
 			if vault == nil {
-				return unavailable()
+				return unavailable(true)
 			}
 			if !bySerial.Allow("token:" + key) {
 				return nil, huma.Error429TooManyRequests("verification rate limit exceeded")
@@ -148,20 +150,16 @@ func RegisterPublicVerifyRoutes(api huma.API, pool *pgxpool.Pool, vault vaultpb.
 			res, err := vault.VerifyCoGSQRToken(vctx, &vaultpb.VerifyCoGSQRTokenRequest{QrCborBase45Token: token})
 			if err != nil || res == nil {
 				logger.Warn("public CoGS token verification unavailable", "err", err)
-				return unavailable()
+				return unavailable(true)
 			}
 			if !res.GetCryptographicSignatureValid() {
-				ed25519, mldsa65 = SignatureFailed, SignatureFailed
-			} else {
-				ed25519, mldsa65 = SignatureVerified, SignatureVerified
+				// The token itself is untrusted: do not use its serial to look up the register.
+				return verdictOnly(VerdictNotValid, SignatureFailed, SignatureFailed)
 			}
+			ed25519, mldsa65 = SignatureVerified, SignatureVerified
 			serial = strings.ToUpper(strings.TrimSpace(res.GetCertificateSerial()))
 			if serial == "" {
-				return &verifyOutput{Status: http.StatusOK, Body: cogsVerifyBody{
-					Verdict: VerdictNotValid, CheckedAt: checkedAt,
-					Ed25519: ed25519, MLDSA65: mldsa65,
-					StatusText: publicStatusText(VerdictNotValid),
-				}}, nil
+				return verdictOnly(VerdictNotValid, ed25519, mldsa65)
 			}
 		}
 
@@ -169,7 +167,7 @@ func RegisterPublicVerifyRoutes(api huma.API, pool *pgxpool.Pool, vault vaultpb.
 			return nil, huma.Error429TooManyRequests("verification rate limit exceeded")
 		}
 		if pool == nil {
-			return unavailable()
+			return unavailable(true)
 		}
 		row, err := sqlcgen.New(pool).GetCoGSVerificationBySerial(ctx, serial)
 		if err != nil {
@@ -178,14 +176,40 @@ func RegisterPublicVerifyRoutes(api huma.API, pool *pgxpool.Pool, vault vaultpb.
 				if fromToken {
 					verdict = VerdictNotValid
 				}
-				return &verifyOutput{Status: http.StatusOK, Body: cogsVerifyBody{
-					Verdict: verdict, CheckedAt: checkedAt,
-					Ed25519: ed25519, MLDSA65: mldsa65,
-					StatusText: publicStatusText(verdict),
-				}}, nil
+				return verdictOnly(verdict, ed25519, mldsa65)
 			}
 			logger.Error("public CoGS lookup failed", "err", err)
-			return unavailable()
+			return unavailable(true)
+		}
+
+		// A serial lookup on a signed row must be checked by the vault, exactly like a
+		// token lookup. An unsigned row never calls the vault: it reports the register
+		// status with both signatures not_checked and keeps working during an outage.
+		signed := strings.TrimSpace(row.QrCborSignatureHex.String) != "" ||
+			strings.TrimSpace(row.QrCborBase45Token.String) != ""
+		if !fromToken && signed {
+			storedToken := strings.TrimSpace(row.QrCborBase45Token.String)
+			if storedToken == "" {
+				// Signed data exists but the token needed to verify it is missing: fail closed.
+				logger.Error("signed CoGS row has no stored QR token", "cogs_id", row.CogsID.String())
+				return unavailable(false)
+			}
+			if vault == nil {
+				return unavailable(true)
+			}
+			vctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			res, err := vault.VerifyCoGSQRToken(vctx, &vaultpb.VerifyCoGSQRTokenRequest{QrCborBase45Token: storedToken})
+			if err != nil || res == nil {
+				logger.Warn("public CoGS serial verification unavailable", "err", err)
+				return unavailable(true)
+			}
+			if !res.GetCryptographicSignatureValid() {
+				return verdictOnly(VerdictNotValid, SignatureFailed, SignatureFailed)
+			}
+			ed25519, mldsa65 = SignatureVerified, SignatureVerified
+		} else if !fromToken {
+			ed25519, mldsa65 = SignatureNotChecked, SignatureNotChecked
 		}
 
 		body := cogsVerifyBody{
