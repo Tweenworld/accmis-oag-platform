@@ -46,7 +46,7 @@ const SIGNATURE_BADGE: Record<CoGSVerification["ed25519"], StatusState> = {
   not_checked: "notChecked",
 };
 
-const SERIAL_PATTERN = /^COGS-\d{4}-\d{5}$/i;
+const SERIAL_PATTERN = /^COGS-(?:\d{4}-\d{5}|DEMO-[A-Z0-9-]+)$/i;
 
 /** Runs one verification request. Any failure to get a verdict is "could not check", never "not valid". */
 async function fetchOutcome(value: string, signal: AbortSignal): Promise<Outcome | null> {

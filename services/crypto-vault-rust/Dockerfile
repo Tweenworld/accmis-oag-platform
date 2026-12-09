@@ -1,5 +1,3 @@
-# syntax=docker/dockerfile:1.7
-
 # Release binary is compiled from source here; no pre-built binary is copied in.
 # Base images are tag+digest pinned so a rebuild resolves the same layers.
 FROM rust:1.100-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85 AS builder
