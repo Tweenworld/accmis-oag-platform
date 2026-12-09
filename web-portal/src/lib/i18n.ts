@@ -781,6 +781,7 @@ const STRINGS = {
   "kpis.title": { en: "Quarterly scorecard" },
   "kpis.subtitle": { en: "Aggregate figures only. No personal data." },
   "kpis.live": { en: "Live from the Commission's scorecard service" },
+  "kpis.demo": { en: "Demonstration data", sw: r("Data ya majaribio") },
   "kpis.cached": { en: "Cached snapshot, not live · {period}" },
   "kpis.cachedReason": {
     en: "The Commission's scorecard service could not be reached, so this snapshot may be older than the current quarter.",

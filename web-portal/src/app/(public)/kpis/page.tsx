@@ -20,7 +20,7 @@ import { StatusBadge } from "../../../components/StatusBadge";
  */
 
 type Loaded =
-  | { live: true; kpis: Scorecard; asOf: string; counties: CountyCell[]; suppressed: number }
+  | { live: true; kpis: Scorecard; asOf: string; includesDemoData: boolean; counties: CountyCell[]; suppressed: number }
   | { live: false; kpis: Scorecard };
 
 const KPI_KEYS = Object.keys(scorecardKpiSchema.shape) as (keyof Scorecard)[];
@@ -37,8 +37,15 @@ async function loadScorecard(): Promise<Loaded> {
     if (!response.ok) return fallback;
     const parsed = scorecardSchema.safeParse(data);
     if (!parsed.success) return fallback;
-    const { as_of, county_cells, scrub_suppressed_cells, ...kpis } = parsed.data;
-    return { live: true, kpis, asOf: as_of, counties: county_cells ?? [], suppressed: scrub_suppressed_cells };
+    const { as_of, includes_demo_data, county_cells, scrub_suppressed_cells, ...kpis } = parsed.data;
+    return {
+      live: true,
+      kpis,
+      asOf: as_of,
+      includesDemoData: includes_demo_data === true,
+      counties: county_cells ?? [],
+      suppressed: scrub_suppressed_cells,
+    };
   } catch {
     return fallback;
   }
@@ -83,11 +90,16 @@ export default async function ScorecardPage() {
           <p className="text-base text-ink-2">{en("kpis.subtitle")}</p>
           {asOf !== null && <p className="text-base font-semibold">{en("kpis.asOf", { time: asOf })}</p>}
         </div>
-        {loaded.live ? (
-          <StatusBadge state="online" label={en("kpis.live")} />
-        ) : (
-          <StatusBadge state="pending" label={en("kpis.cached", { period: Q1_VERIFIED_FALLBACK_PERIOD })} />
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {loaded.live ? (
+            <>
+              <StatusBadge state="online" label={en("kpis.live")} />
+              {loaded.includesDemoData && <StatusBadge state="pending" label={en("kpis.demo")} />}
+            </>
+          ) : (
+            <StatusBadge state="pending" label={en("kpis.cached", { period: Q1_VERIFIED_FALLBACK_PERIOD })} />
+          )}
+        </div>
       </header>
 
       {!loaded.live && <p className="text-base">{en("kpis.cachedReason")}</p>}

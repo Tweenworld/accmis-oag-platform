@@ -311,6 +311,7 @@ export type CountyCell = z.infer<typeof countyCellSchema>;
 /** executive_scorecard.go: KPIs plus k>=5 scrubbed county cells and the view refresh time. */
 export const scorecardSchema = scorecardKpiSchema.extend({
   as_of: z.string().min(1),
+  includes_demo_data: z.boolean().optional(),
   scrub_suppressed_cells: z.number().int().nonnegative(),
   county_cells: z.array(countyCellSchema).nullable(),
 });
@@ -485,7 +486,7 @@ export function computeSafeHarborCentsSchedule(totalCents: bigint, months: numbe
 // ------------------------------------------------------------------ cached scorecard snapshot
 /**
  * Shown only when the scorecard API fails, labelled "Cached snapshot, not live". Values are the
- * verified FY 2026/27 Q1 baseline (AGENTS.md R01; outreach counts match db/seed/003_kenya_baseline.sql).
+ * verified FY 2026/27 Q1 baseline (AGENTS.md R01; outreach counts match db/reference/003_kenya_baseline.sql).
  */
 export const Q1_VERIFIED_FALLBACK_PERIOD = "FY 2026/27 Q1";
 export const Q1_VERIFIED_FALLBACK: Scorecard = {
