@@ -165,6 +165,28 @@ SELECT
 FROM v_soppec_category_breakdown
 ORDER BY allegation_count DESC, soppec_code ASC;
 
+-- name: GetQuarterlyAccScorecardDemo :one
+SELECT * FROM mv_quarterly_acc_scorecard_demo
+WHERE singleton_id = 1;
+
+-- name: ListCountyCellsForScrubDemo :many
+SELECT
+    county_code,
+    county_name,
+    office_region_id,
+    raw_complaint_count,
+    raw_recovered_kes
+FROM v_county_raw_distribution_demo
+ORDER BY raw_complaint_count DESC, county_code ASC;
+
+-- name: ListSoppecCellsForScrubDemo :many
+SELECT
+    soppec_code,
+    allegation_count,
+    total_claimed_kes
+FROM v_soppec_category_breakdown_demo
+ORDER BY allegation_count DESC, soppec_code ASC;
+
 -- =============================================================================
 -- SLICE 1 TASK B: SECTION 53 SERVICE OF NOTICE + CORRECTION
 -- =============================================================================

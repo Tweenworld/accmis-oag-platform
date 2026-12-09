@@ -295,7 +295,7 @@ accmis-oag-platform/
 
 ## 6. POSTGRESQL 18.7 KERNEL SCHEMA & SECURITY CONTRACT
 
-The canonical DDL lives in `db/migrations/001_init_schema.sql`, `db/migrations/002_quarterly_views.sql`, and `db/seed/003_kenya_baseline.sql`. All agents must adhere to these PostgreSQL 18.7 standards:
+The canonical DDL lives in `db/migrations/001_init_schema.sql`, `db/migrations/002_quarterly_views.sql`, and `db/reference/003_kenya_baseline.sql`. All agents must adhere to these PostgreSQL 18.7 standards:
 
 - **Primary Keys**: Use PostgreSQL 18 native `DEFAULT uuidv7()` (never `uuid_generate_v4()`).
 - **Bitemporal Rules**: `statutory_rules_bitemporal` uses PG 18 SQL-standard `PRIMARY KEY (rule_code, valid_period WITHOUT OVERLAPS)` (never `btree_gist` `EXCLUDE USING gist`).

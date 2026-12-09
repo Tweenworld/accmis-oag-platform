@@ -26,7 +26,7 @@ DECLARE
     expected BIGINT;
 BEGIN
     PERFORM accmis_refresh_quarterly_scorecard();
-    SELECT count(*) INTO expected FROM help_forms WHERE intake_channel = 'WALK_IN' AND submitted_by_sub IS NOT NULL;
+    SELECT count(*) INTO expected FROM help_forms WHERE NOT is_demo AND intake_channel = 'WALK_IN' AND submitted_by_sub IS NOT NULL;
     SELECT walkin_counter_logs INTO walkins FROM mv_quarterly_acc_scorecard;
     IF walkins <> expected THEN
         RAISE EXCEPTION 'FAIL: walkin_counter_logs=% <> expected=%', walkins, expected;

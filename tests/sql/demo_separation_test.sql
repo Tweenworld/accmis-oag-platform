@@ -162,3 +162,32 @@ BEGIN
 END $$;
 
 \echo 'PASS: demo separation suite completed'
+
+-- Bidirectional COGS-DEMO- namespace constraint checks:
+DO $$
+DECLARE
+    adv_id UUID;
+BEGIN
+    INSERT INTO advocates (p105_roll_number, full_name, registered_email, registered_phone, is_demo)
+    VALUES ('P.105/99998/26', 'Demo Constraint Probe', 'probe@example.invalid', '+254700099998', TRUE)
+    ON CONFLICT (p105_roll_number) DO UPDATE SET full_name = EXCLUDED.full_name
+    RETURNING advocate_id INTO adv_id;
+
+    BEGIN
+        INSERT INTO cogs_requests (advocate_id, certificate_serial, ecitizen_payment_ref, status, is_demo)
+        VALUES (adv_id, 'COGS-2026-90001', 'DEMO-PROBE-1', 'APPROVED', TRUE);
+        RAISE EXCEPTION 'FAIL: is_demo=true accepted non-COGS-DEMO- serial';
+    EXCEPTION WHEN check_violation THEN
+        RAISE NOTICE 'PASS: is_demo=true rejects non-COGS-DEMO- serial';
+    END;
+
+    BEGIN
+        INSERT INTO cogs_requests (advocate_id, certificate_serial, ecitizen_payment_ref, status, is_demo)
+        VALUES (adv_id, 'COGS-DEMO-PROBE-001', 'DEMO-PROBE-2', 'APPROVED', FALSE);
+        RAISE EXCEPTION 'FAIL: is_demo=false accepted COGS-DEMO- serial';
+    EXCEPTION WHEN check_violation THEN
+        RAISE NOTICE 'PASS: is_demo=false rejects COGS-DEMO- serial';
+    END;
+
+    DELETE FROM advocates WHERE advocate_id = adv_id;
+END $$;

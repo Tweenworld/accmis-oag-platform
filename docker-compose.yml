@@ -12,6 +12,10 @@ networks:
   # Edge network for Kong API Gateway, Keycloak SSO, and Next.js Frontend
   accmis_edge_net:
     driver: bridge
+    ipam:
+      config:
+        - subnet: 172.18.0.0/16
+          gateway: 172.18.0.1
 
 volumes:
   pg18_data:
@@ -252,7 +256,14 @@ services:
       TEMPORAL_HOST_PORT: "temporal:7233"
       KEYCLOAK_ISSUER_URL: "${KEYCLOAK_ISSUER_URL:-http://localhost:8080/realms/acc-staff}"
       KEYCLOAK_JWKS_URL: "${KEYCLOAK_JWKS_URL:-http://keycloak:8080/realms/acc-staff/protocol/openid-connect/certs}"
+      TRUSTED_PROXY_CIDRS: "${TRUSTED_PROXY_CIDRS:-172.18.0.0/16}"
       KEYCLOAK_API_AUDIENCE: "${KEYCLOAK_API_AUDIENCE:-accmis-core-go-api}"
+    healthcheck:
+      test: ["CMD", "/api", "--healthcheck"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
 
   core-go-worker:
     build:

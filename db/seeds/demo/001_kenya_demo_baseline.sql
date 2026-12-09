@@ -6,10 +6,10 @@
 -- Every row is marked is_demo = TRUE. Names, firms, roll numbers, DTC numbers,
 -- serials, emails and phone numbers are plainly synthetic. The four CoGS rows at
 -- the top of section 6 exist for the public verifier:
---   COGS-2026-90001  signed valid       (signature/token written by cmd/demoseed)
---   COGS-2026-90002  expired            (unsigned; register status only)
---   COGS-2026-90003  sanctioned         (unsigned; active demo sanction)
---   COGS-2026-90004  unsigned, in date  (not_checked; register status only)
+--   COGS-DEMO-VALID-001       signed valid       (signature/token written by cmd/demoseed)
+--   COGS-DEMO-EXPIRED-001     expired            (unsigned; register status only)
+--   COGS-DEMO-SANCTIONED-001  sanctioned         (unsigned; active demo sanction)
+--   COGS-DEMO-UNSIGNED-001    unsigned, in date  (not_checked; register status only)
 -- `COGS-DEMO-VALID-001` from the task prompt is rejected by the
 -- cogs_requests_certificate_serial_check regex (^COGS-\d{4}-\d{5}$); the validator
 -- was intentionally not loosened.
@@ -104,10 +104,10 @@ SELECT
     v.expires_at,
     TRUE
 FROM (VALUES
-    ('P.105/90001/26', 'COGS-2026-90001', 'DEMO-ECIT-PAY-90001', (NOW() + INTERVAL '88 days')::timestamptz),
-    ('P.105/90002/26', 'COGS-2026-90002', 'DEMO-ECIT-PAY-90002', (NOW() - INTERVAL '10 days')::timestamptz),
-    ('P.105/90003/26', 'COGS-2026-90003', 'DEMO-ECIT-PAY-90003', (NOW() + INTERVAL '88 days')::timestamptz),
-    ('P.105/90004/26', 'COGS-2026-90004', 'DEMO-ECIT-PAY-90004', (NOW() + INTERVAL '88 days')::timestamptz)
+    ('P.105/90001/26', 'COGS-DEMO-VALID-001',      'DEMO-ECIT-PAY-90001', (NOW() + INTERVAL '88 days')::timestamptz),
+    ('P.105/90002/26', 'COGS-DEMO-EXPIRED-001',    'DEMO-ECIT-PAY-90002', (NOW() - INTERVAL '10 days')::timestamptz),
+    ('P.105/90003/26', 'COGS-DEMO-SANCTIONED-001', 'DEMO-ECIT-PAY-90003', (NOW() + INTERVAL '88 days')::timestamptz),
+    ('P.105/90004/26', 'COGS-DEMO-UNSIGNED-001',   'DEMO-ECIT-PAY-90004', (NOW() + INTERVAL '88 days')::timestamptz)
 ) AS v(roll_number, serial, pay_ref, expires_at)
 JOIN advocates a ON a.p105_roll_number = v.roll_number
 ON CONFLICT (certificate_serial) DO NOTHING;
@@ -291,7 +291,7 @@ BEGIN
                 THEN '22222222-2222-7222-8222-000000000005'::uuid
                 ELSE '22222222-2222-7222-8222-000000000001'::uuid END,
             CASE WHEN i <= 93
-                THEN 'COGS-2026-' || LPAD(nextval('cogs_certificate_serial_seq')::text, 5, '0')
+                THEN 'COGS-DEMO-FUNNEL-' || LPAD(i::text, 5, '0')
                 ELSE NULL END,
             'DEMO-ECIT-PAY-2026-' || LPAD(i::text, 6, '0'),
             NOW() - INTERVAL '2 days',

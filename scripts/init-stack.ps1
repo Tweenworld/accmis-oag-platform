@@ -44,8 +44,7 @@ Invoke-Psql "ALTER ROLE accmis_app_user WITH PASSWORD :'app_pw';" @("-v", "app_p
 Write-Host "    accmis_app_user password aligned."
 
 function Get-BucketList {
-    "s3.bucket.list" | & docker compose -f docker-compose.yml exec -T seaweedfs `
-        weed shell -master=127.0.0.1:9333 -filer=127.0.0.1:8888 2>$null
+    & docker compose -f docker-compose.yml exec -T seaweedfs wget -qO- http://127.0.0.1:8333/ 2>$null
 }
 
 Write-Host "==> Ensuring SeaweedFS bucket '$bucket' exists (idempotent)..."
@@ -58,12 +57,11 @@ for ($i = 0; $i -lt 30; $i++) {
 if (-not $listed) { throw "SeaweedFS master did not become ready within 30s." }
 
 $current = Get-BucketList
-if ($current -match "(^|\s)$([regex]::Escape($bucket))(\s|$)") {
+if ($current -match [regex]::Escape($bucket)) {
     Write-Host "    Bucket already exists."
 }
 else {
-    "s3.bucket.create -name $bucket" | & docker compose -f docker-compose.yml exec -T seaweedfs `
-        weed shell -master=127.0.0.1:9333 -filer=127.0.0.1:8888 | Out-Null
+    & docker compose -f docker-compose.yml exec -T seaweedfs sh -c "wget -qO- --method=PUT http://127.0.0.1:8333/$bucket >/dev/null"
     if ($LASTEXITCODE -ne 0) { throw "bucket creation failed" }
     Write-Host "    Bucket created."
 }

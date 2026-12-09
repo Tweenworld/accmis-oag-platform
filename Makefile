@@ -53,7 +53,7 @@ migrate: ## Apply PostgreSQL 18.7 kernel DDL migrations & quarterly KPI material
 
 seed: ## Load reference data only (47 counties, statutory rules). Demo rows are NOT loaded.
 	@echo "==> Seeding reference data (counties + statutory rules)..."
-	@for f in $$(ls -1 db/seed/*.sql | sort); do \
+	@for f in $$(ls -1 db/reference/*.sql | sort); do \
 		echo "    -> Seeding $$f"; \
 		cat "$$f" | $(PG_EXEC); \
 	done
@@ -120,6 +120,8 @@ codegen-sqlc: ## Generate type-safe Go queries from db/queries/*.sql via sqlc
 	cp db/migrations/002_quarterly_views.sql db/sqlc_schema/002_views.sql
 	cp db/migrations/006_e2e_wiring.sql db/sqlc_schema/006_e2e_wiring.sql
 	cp db/migrations/007_slice1_hardening.sql db/sqlc_schema/007_slice1_hardening.sql
+	cp db/migrations/008_slice2b.sql db/sqlc_schema/008_slice2b.sql
+	cp db/migrations/009_slice2c.sql db/sqlc_schema/009_slice2c.sql
 	cp db/migrations/008_slice2b.sql db/sqlc_schema/008_slice2b.sql
 	@echo "==> Generating sqlc Go data access layer..."
 	cd services/core-go && sqlc generate
