@@ -6,7 +6,7 @@
 // deliberately narrow:
 //
 //   - it refuses to run unless DEMO_MODE=true and ENV is not production;
-//   - it only touches the row whose serial is COGS-2026-90001 and is_demo = true;
+//   - it only touches the row whose serial is COGS-DEMO-VALID-001 and is_demo = true;
 //   - it is idempotent: if the row already carries a token, the token is verified
 //     rather than re-signed, and a token that does not verify is an error;
 //   - it never prints the token, the private key or any personal data.
@@ -33,7 +33,7 @@ import (
 
 // DemoSignedSerial is the single register row this command may sign. The other
 // demo certificates stay unsigned on purpose (expired, sanctioned, unsigned).
-const DemoSignedSerial = "COGS-2026-90001"
+const DemoSignedSerial = "COGS-DEMO-VALID-001"
 
 func envOr(key, fallback string) string {
 	if value := os.Getenv(key); value != "" {

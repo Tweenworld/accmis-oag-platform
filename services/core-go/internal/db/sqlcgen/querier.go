@@ -59,6 +59,7 @@ type Querier interface {
 	// Explicit columns: avg_citizen_csat_score is NULL until the first CSAT reply and is
 	// not part of the published 16-field scorecard, so it is not selected here.
 	GetQuarterlyAccScorecard(ctx context.Context) (GetQuarterlyAccScorecardRow, error)
+	GetQuarterlyAccScorecardDemo(ctx context.Context) (MvQuarterlyAccScorecardDemo, error)
 	GetS53ResponseWindowDays(ctx context.Context) (int32, error)
 	InsertAuditMerkleLog(ctx context.Context, arg InsertAuditMerkleLogParams) (AuditMerkleLog, error)
 	InsertCoGSRequest(ctx context.Context, arg InsertCoGSRequestParams) (CogsRequest, error)
@@ -75,12 +76,14 @@ type Querier interface {
 	// SCORECARD CELLS (R01, R05) — raw counts only; the Go layer scrubs via the vault.
 	// =============================================================================
 	ListCountyCellsForScrub(ctx context.Context) ([]VCountyRawDistribution, error)
+	ListCountyCellsForScrubDemo(ctx context.Context) ([]VCountyRawDistributionDemo, error)
 	ListCountyRawDistribution(ctx context.Context) ([]VCountyRawDistribution, error)
 	// Returns 0 rows if app.user_role is PROSECUTOR/COUNSEL/CLERK due to FORCE ROW LEVEL SECURITY
 	ListIHADRNotesByComplaint(ctx context.Context, complaintID uuid.UUID) ([]IhadrMediationNote, error)
 	ListPendingOutboxEvents(ctx context.Context, batchSize int32) ([]Outbox, error)
 	ListSoppecCategoryBreakdown(ctx context.Context) ([]VSoppecCategoryBreakdown, error)
 	ListSoppecCellsForScrub(ctx context.Context) ([]ListSoppecCellsForScrubRow, error)
+	ListSoppecCellsForScrubDemo(ctx context.Context) ([]ListSoppecCellsForScrubDemoRow, error)
 	// Read clearance in a subsequent statement so it sees writers that committed while this waited.
 	LockCoGSClearanceInputs(ctx context.Context, advocateID uuid.UUID) error
 	MarkHelpFormConverted(ctx context.Context, helpFormID uuid.UUID) error

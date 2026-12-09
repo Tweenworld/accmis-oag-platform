@@ -259,6 +259,37 @@ type KenyaCounty struct {
 type MvQuarterlyAccScorecard struct {
 	SingletonID               int32           `json:"singleton_id"`
 	ComputedAt                time.Time       `json:"computed_at"`
+	IncludesDemoData          bool            `json:"includes_demo_data"`
+	ActiveRunningFiles        int64           `json:"active_running_files"`
+	WalkinCounterLogs         int64           `json:"walkin_counter_logs"`
+	TotalHelpFormsReceived    int64           `json:"total_help_forms_received"`
+	TotalRegisteredComplaints int64           `json:"total_registered_complaints"`
+	CogsRequestsReceived      int64           `json:"cogs_requests_received"`
+	CogsApprovedCount         int64           `json:"cogs_approved_count"`
+	CogsDeniedCount           int64           `json:"cogs_denied_count"`
+	IfmisReconciledRevenueKes decimal.Decimal `json:"ifmis_reconciled_revenue_kes"`
+	IhadrReferredCount        int64           `json:"ihadr_referred_count"`
+	IhadrSettledCount         int64           `json:"ihadr_settled_count"`
+	IhadrEscalatedCount       int64           `json:"ihadr_escalated_count"`
+	TotalRecoveredKes         decimal.Decimal `json:"total_recovered_kes"`
+	DtFilingsCount            int64           `json:"dt_filings_count"`
+	DtTotalDispositions       int64           `json:"dt_total_dispositions"`
+	DtDisposedSettled         int64           `json:"dt_disposed_settled"`
+	DtDisposedConvicted       int64           `json:"dt_disposed_convicted"`
+	DtDisposedWithdrawn       int64           `json:"dt_disposed_withdrawn"`
+	DtDisposedAbated          int64           `json:"dt_disposed_abated"`
+	DtDisposedAcquitted       int64           `json:"dt_disposed_acquitted"`
+	ActiveSuspensionsCount    int64           `json:"active_suspensions_count"`
+	ActiveStrikeoffsCount     int64           `json:"active_strikeoffs_count"`
+	OutreachEventsCount       int64           `json:"outreach_events_count"`
+	OutreachStudentsReached   int64           `json:"outreach_students_reached"`
+	AvgCitizenCsatScore       decimal.Decimal `json:"avg_citizen_csat_score"`
+}
+
+type MvQuarterlyAccScorecardDemo struct {
+	SingletonID               int32           `json:"singleton_id"`
+	ComputedAt                time.Time       `json:"computed_at"`
+	IncludesDemoData          pgtype.Bool     `json:"includes_demo_data"`
 	ActiveRunningFiles        int64           `json:"active_running_files"`
 	WalkinCounterLogs         int64           `json:"walkin_counter_logs"`
 	TotalHelpFormsReceived    int64           `json:"total_help_forms_received"`
@@ -392,6 +423,14 @@ type VCountyRawDistribution struct {
 	RawRecoveredKes   decimal.Decimal `json:"raw_recovered_kes"`
 }
 
+type VCountyRawDistributionDemo struct {
+	CountyCode        int32           `json:"county_code"`
+	CountyName        string          `json:"county_name"`
+	OfficeRegionID    string          `json:"office_region_id"`
+	RawComplaintCount int64           `json:"raw_complaint_count"`
+	RawRecoveredKes   decimal.Decimal `json:"raw_recovered_kes"`
+}
+
 type VOagLcmsCourtStatsExport struct {
 	SnapshotTimestamp         time.Time `json:"snapshot_timestamp"`
 	TribunalFilingsTotal      int64     `json:"tribunal_filings_total"`
@@ -406,6 +445,14 @@ type VOagLcmsCourtStatsExport struct {
 }
 
 type VSoppecCategoryBreakdown struct {
+	SoppecCode                 string          `json:"soppec_code"`
+	AllegationCount            int64           `json:"allegation_count"`
+	DistinctComplaintsAffected int64           `json:"distinct_complaints_affected"`
+	SharePercentage            pgtype.Numeric  `json:"share_percentage"`
+	TotalClaimedKes            decimal.Decimal `json:"total_claimed_kes"`
+}
+
+type VSoppecCategoryBreakdownDemo struct {
 	SoppecCode                 string          `json:"soppec_code"`
 	AllegationCount            int64           `json:"allegation_count"`
 	DistinctComplaintsAffected int64           `json:"distinct_complaints_affected"`

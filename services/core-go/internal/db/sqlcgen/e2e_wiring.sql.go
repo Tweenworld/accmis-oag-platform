@@ -427,6 +427,46 @@ func (q *Queries) GetLastAuditEntryHash(ctx context.Context) (string, error) {
 	return entry_hash, err
 }
 
+const getQuarterlyAccScorecardDemo = `-- name: GetQuarterlyAccScorecardDemo :one
+SELECT singleton_id, computed_at, includes_demo_data, active_running_files, walkin_counter_logs, total_help_forms_received, total_registered_complaints, cogs_requests_received, cogs_approved_count, cogs_denied_count, ifmis_reconciled_revenue_kes, ihadr_referred_count, ihadr_settled_count, ihadr_escalated_count, total_recovered_kes, dt_filings_count, dt_total_dispositions, dt_disposed_settled, dt_disposed_convicted, dt_disposed_withdrawn, dt_disposed_abated, dt_disposed_acquitted, active_suspensions_count, active_strikeoffs_count, outreach_events_count, outreach_students_reached, avg_citizen_csat_score FROM mv_quarterly_acc_scorecard_demo
+WHERE singleton_id = 1
+`
+
+func (q *Queries) GetQuarterlyAccScorecardDemo(ctx context.Context) (MvQuarterlyAccScorecardDemo, error) {
+	row := q.db.QueryRow(ctx, getQuarterlyAccScorecardDemo)
+	var i MvQuarterlyAccScorecardDemo
+	err := row.Scan(
+		&i.SingletonID,
+		&i.ComputedAt,
+		&i.IncludesDemoData,
+		&i.ActiveRunningFiles,
+		&i.WalkinCounterLogs,
+		&i.TotalHelpFormsReceived,
+		&i.TotalRegisteredComplaints,
+		&i.CogsRequestsReceived,
+		&i.CogsApprovedCount,
+		&i.CogsDeniedCount,
+		&i.IfmisReconciledRevenueKes,
+		&i.IhadrReferredCount,
+		&i.IhadrSettledCount,
+		&i.IhadrEscalatedCount,
+		&i.TotalRecoveredKes,
+		&i.DtFilingsCount,
+		&i.DtTotalDispositions,
+		&i.DtDisposedSettled,
+		&i.DtDisposedConvicted,
+		&i.DtDisposedWithdrawn,
+		&i.DtDisposedAbated,
+		&i.DtDisposedAcquitted,
+		&i.ActiveSuspensionsCount,
+		&i.ActiveStrikeoffsCount,
+		&i.OutreachEventsCount,
+		&i.OutreachStudentsReached,
+		&i.AvgCitizenCsatScore,
+	)
+	return i, err
+}
+
 const getS53ResponseWindowDays = `-- name: GetS53ResponseWindowDays :one
 SELECT COALESCE(
     (
@@ -523,6 +563,43 @@ func (q *Queries) ListCountyCellsForScrub(ctx context.Context) ([]VCountyRawDist
 	return items, nil
 }
 
+const listCountyCellsForScrubDemo = `-- name: ListCountyCellsForScrubDemo :many
+SELECT
+    county_code,
+    county_name,
+    office_region_id,
+    raw_complaint_count,
+    raw_recovered_kes
+FROM v_county_raw_distribution_demo
+ORDER BY raw_complaint_count DESC, county_code ASC
+`
+
+func (q *Queries) ListCountyCellsForScrubDemo(ctx context.Context) ([]VCountyRawDistributionDemo, error) {
+	rows, err := q.db.Query(ctx, listCountyCellsForScrubDemo)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []VCountyRawDistributionDemo{}
+	for rows.Next() {
+		var i VCountyRawDistributionDemo
+		if err := rows.Scan(
+			&i.CountyCode,
+			&i.CountyName,
+			&i.OfficeRegionID,
+			&i.RawComplaintCount,
+			&i.RawRecoveredKes,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPendingOutboxEvents = `-- name: ListPendingOutboxEvents :many
 SELECT outbox_id, aggregate_id, kind, payload_json, attempts, last_error, next_attempt_at, created_at, published_at
 FROM outbox
@@ -586,6 +663,41 @@ func (q *Queries) ListSoppecCellsForScrub(ctx context.Context) ([]ListSoppecCell
 	items := []ListSoppecCellsForScrubRow{}
 	for rows.Next() {
 		var i ListSoppecCellsForScrubRow
+		if err := rows.Scan(&i.SoppecCode, &i.AllegationCount, &i.TotalClaimedKes); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSoppecCellsForScrubDemo = `-- name: ListSoppecCellsForScrubDemo :many
+SELECT
+    soppec_code,
+    allegation_count,
+    total_claimed_kes
+FROM v_soppec_category_breakdown_demo
+ORDER BY allegation_count DESC, soppec_code ASC
+`
+
+type ListSoppecCellsForScrubDemoRow struct {
+	SoppecCode      string          `json:"soppec_code"`
+	AllegationCount int64           `json:"allegation_count"`
+	TotalClaimedKes decimal.Decimal `json:"total_claimed_kes"`
+}
+
+func (q *Queries) ListSoppecCellsForScrubDemo(ctx context.Context) ([]ListSoppecCellsForScrubDemoRow, error) {
+	rows, err := q.db.Query(ctx, listSoppecCellsForScrubDemo)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListSoppecCellsForScrubDemoRow{}
+	for rows.Next() {
+		var i ListSoppecCellsForScrubDemoRow
 		if err := rows.Scan(&i.SoppecCode, &i.AllegationCount, &i.TotalClaimedKes); err != nil {
 			return nil, err
 		}

@@ -18,6 +18,8 @@ const scorecardKAnonymityThreshold = 5
 type scorecardBody struct {
 	// AsOf is the timestamp the scrubbed snapshot was produced (RFC 3339, UTC).
 	AsOf string `json:"as_of"`
+	// IncludesDemoData is true only when DEMO_MODE=true and demo rows are included.
+	IncludesDemoData bool `json:"includes_demo_data"`
 	// ScrubSuppressedCells counts county/category cells the vault suppressed (count < k).
 	ScrubSuppressedCells int64 `json:"scrub_suppressed_cells"`
 
@@ -77,7 +79,9 @@ func requireKES(kpis map[string]string, key string) (string, bool) {
 
 // RegisterExecutiveRoutes serves the scrubbed 14-KPI scorecard. Raw materialised-view
 // cells are never returned: an outage of the scrubber is a 503, not unscrubbed data.
-func RegisterExecutiveRoutes(api huma.API, pool *pgxpool.Pool, vault vaultpb.SovereignVaultServiceClient) {
+// Production mode (demoMode=false) excludes all is_demo rows; demo mode includes them
+// and sets includes_demo_data=true when present.
+func RegisterExecutiveRoutes(api huma.API, pool *pgxpool.Pool, vault vaultpb.SovereignVaultServiceClient, demoMode bool) {
 	huma.Register(api, huma.Operation{
 		OperationID: "get-executive-scorecard",
 		Method:      http.MethodGet,
@@ -88,59 +92,150 @@ func RegisterExecutiveRoutes(api huma.API, pool *pgxpool.Pool, vault vaultpb.Sov
 			return nil, huma.Error503ServiceUnavailable("scorecard scrubbing is unavailable")
 		}
 		q := sqlcgen.New(pool)
-		row, err := q.GetQuarterlyAccScorecard(ctx)
-		if err != nil {
-			return nil, dbError("query quarterly scorecard", err)
-		}
-		counties, err := q.ListCountyCellsForScrub(ctx)
-		if err != nil {
-			return nil, dbError("query county cells", err)
-		}
-		soppec, err := q.ListSoppecCellsForScrub(ctx)
-		if err != nil {
-			return nil, dbError("query soppec cells", err)
+		var (
+			computedAt                time.Time
+			includesDemo              bool
+			activeRunningFiles        int64
+			walkinCounterLogs         int64
+			totalRegisteredComplaints int64
+			cogsRequestsReceived      int64
+			cogsApprovedCount         int64
+			cogsDeniedCount           int64
+			ihadrReferredCount        int64
+			ihadrSettledCount         int64
+			ihadrEscalatedCount       int64
+			totalRecoveredKes         string
+			dtFilingsCount            int64
+			dtTotalDispositions       int64
+			activeSuspensionsCount    int64
+			activeStrikeoffsCount     int64
+			outreachEventsCount       int64
+			outreachStudentsReached   int64
+			countyCells               []*vaultpb.CountyMetricCell
+			soppecCells               []*vaultpb.SoppecMetricCell
+		)
+
+		if demoMode {
+			row, err := q.GetQuarterlyAccScorecardDemo(ctx)
+			if err != nil {
+				return nil, dbError("query demo quarterly scorecard", err)
+			}
+			counties, err := q.ListCountyCellsForScrubDemo(ctx)
+			if err != nil {
+				return nil, dbError("query demo county cells", err)
+			}
+			soppec, err := q.ListSoppecCellsForScrubDemo(ctx)
+			if err != nil {
+				return nil, dbError("query demo soppec cells", err)
+			}
+			computedAt = row.ComputedAt
+			includesDemo = row.IncludesDemoData.Valid && row.IncludesDemoData.Bool
+			activeRunningFiles = row.ActiveRunningFiles
+			walkinCounterLogs = row.WalkinCounterLogs
+			totalRegisteredComplaints = row.TotalRegisteredComplaints
+			cogsRequestsReceived = row.CogsRequestsReceived
+			cogsApprovedCount = row.CogsApprovedCount
+			cogsDeniedCount = row.CogsDeniedCount
+			ihadrReferredCount = row.IhadrReferredCount
+			ihadrSettledCount = row.IhadrSettledCount
+			ihadrEscalatedCount = row.IhadrEscalatedCount
+			totalRecoveredKes = row.TotalRecoveredKes.StringFixed(2)
+			dtFilingsCount = row.DtFilingsCount
+			dtTotalDispositions = row.DtTotalDispositions
+			activeSuspensionsCount = row.ActiveSuspensionsCount
+			activeStrikeoffsCount = row.ActiveStrikeoffsCount
+			outreachEventsCount = row.OutreachEventsCount
+			outreachStudentsReached = row.OutreachStudentsReached
+			countyCells = make([]*vaultpb.CountyMetricCell, 0, len(counties))
+			for _, c := range counties {
+				countyCells = append(countyCells, &vaultpb.CountyMetricCell{
+					CountyCode:        c.CountyCode,
+					CountyName:        c.CountyName,
+					OfficeRegionId:    c.OfficeRegionID,
+					ComplaintCount:    c.RawComplaintCount,
+					TotalRecoveredKes: c.RawRecoveredKes.StringFixed(2),
+				})
+			}
+			soppecCells = make([]*vaultpb.SoppecMetricCell, 0, len(soppec))
+			for _, s := range soppec {
+				soppecCells = append(soppecCells, &vaultpb.SoppecMetricCell{
+					SoppecCode:      s.SoppecCode,
+					AllegationCount: s.AllegationCount,
+					TotalClaimedKes: s.TotalClaimedKes.StringFixed(2),
+				})
+			}
+		} else {
+			row, err := q.GetQuarterlyAccScorecard(ctx)
+			if err != nil {
+				return nil, dbError("query quarterly scorecard", err)
+			}
+			counties, err := q.ListCountyCellsForScrub(ctx)
+			if err != nil {
+				return nil, dbError("query county cells", err)
+			}
+			soppec, err := q.ListSoppecCellsForScrub(ctx)
+			if err != nil {
+				return nil, dbError("query soppec cells", err)
+			}
+			computedAt = row.ComputedAt
+			includesDemo = false
+			activeRunningFiles = row.ActiveRunningFiles
+			walkinCounterLogs = row.WalkinCounterLogs
+			totalRegisteredComplaints = row.TotalRegisteredComplaints
+			cogsRequestsReceived = row.CogsRequestsReceived
+			cogsApprovedCount = row.CogsApprovedCount
+			cogsDeniedCount = row.CogsDeniedCount
+			ihadrReferredCount = row.IhadrReferredCount
+			ihadrSettledCount = row.IhadrSettledCount
+			ihadrEscalatedCount = row.IhadrEscalatedCount
+			totalRecoveredKes = row.TotalRecoveredKes.StringFixed(2)
+			dtFilingsCount = row.DtFilingsCount
+			dtTotalDispositions = row.DtTotalDispositions
+			activeSuspensionsCount = row.ActiveSuspensionsCount
+			activeStrikeoffsCount = row.ActiveStrikeoffsCount
+			outreachEventsCount = row.OutreachEventsCount
+			outreachStudentsReached = row.OutreachStudentsReached
+			countyCells = make([]*vaultpb.CountyMetricCell, 0, len(counties))
+			for _, c := range counties {
+				countyCells = append(countyCells, &vaultpb.CountyMetricCell{
+					CountyCode:        c.CountyCode,
+					CountyName:        c.CountyName,
+					OfficeRegionId:    c.OfficeRegionID,
+					ComplaintCount:    c.RawComplaintCount,
+					TotalRecoveredKes: c.RawRecoveredKes.StringFixed(2),
+				})
+			}
+			soppecCells = make([]*vaultpb.SoppecMetricCell, 0, len(soppec))
+			for _, s := range soppec {
+				soppecCells = append(soppecCells, &vaultpb.SoppecMetricCell{
+					SoppecCode:      s.SoppecCode,
+					AllegationCount: s.AllegationCount,
+					TotalClaimedKes: s.TotalClaimedKes.StringFixed(2),
+				})
+			}
 		}
 
 		scalars := map[string]string{
-			"active_running_files":        strconv.FormatInt(row.ActiveRunningFiles, 10),
-			"walkin_counter_logs":         strconv.FormatInt(row.WalkinCounterLogs, 10),
-			"total_registered_complaints": strconv.FormatInt(row.TotalRegisteredComplaints, 10),
-			"cogs_requests_received":      strconv.FormatInt(row.CogsRequestsReceived, 10),
-			"cogs_approved_count":         strconv.FormatInt(row.CogsApprovedCount, 10),
-			"cogs_denied_count":           strconv.FormatInt(row.CogsDeniedCount, 10),
-			"ihadr_referred_count":        strconv.FormatInt(row.IhadrReferredCount, 10),
-			"ihadr_settled_count":         strconv.FormatInt(row.IhadrSettledCount, 10),
-			"ihadr_escalated_count":       strconv.FormatInt(row.IhadrEscalatedCount, 10),
-			"total_recovered_kes":         row.TotalRecoveredKes.StringFixed(2),
-			"dt_filings_count":            strconv.FormatInt(row.DtFilingsCount, 10),
-			"dt_total_dispositions":       strconv.FormatInt(row.DtTotalDispositions, 10),
-			"active_suspensions_count":    strconv.FormatInt(row.ActiveSuspensionsCount, 10),
-			"active_strikeoffs_count":     strconv.FormatInt(row.ActiveStrikeoffsCount, 10),
-			"outreach_events_count":       strconv.FormatInt(row.OutreachEventsCount, 10),
-			"outreach_students_reached":   strconv.FormatInt(row.OutreachStudentsReached, 10),
-		}
-
-		countyCells := make([]*vaultpb.CountyMetricCell, 0, len(counties))
-		for _, c := range counties {
-			countyCells = append(countyCells, &vaultpb.CountyMetricCell{
-				CountyCode:      c.CountyCode,
-				CountyName:      c.CountyName,
-				OfficeRegionId:  c.OfficeRegionID,
-				ComplaintCount:  c.RawComplaintCount,
-				TotalRecoveredKes: c.RawRecoveredKes.StringFixed(2),
-			})
-		}
-		soppecCells := make([]*vaultpb.SoppecMetricCell, 0, len(soppec))
-		for _, s := range soppec {
-			soppecCells = append(soppecCells, &vaultpb.SoppecMetricCell{
-				SoppecCode:      s.SoppecCode,
-				AllegationCount: s.AllegationCount,
-				TotalClaimedKes: s.TotalClaimedKes.StringFixed(2),
-			})
+			"active_running_files":        strconv.FormatInt(activeRunningFiles, 10),
+			"walkin_counter_logs":         strconv.FormatInt(walkinCounterLogs, 10),
+			"total_registered_complaints": strconv.FormatInt(totalRegisteredComplaints, 10),
+			"cogs_requests_received":      strconv.FormatInt(cogsRequestsReceived, 10),
+			"cogs_approved_count":         strconv.FormatInt(cogsApprovedCount, 10),
+			"cogs_denied_count":           strconv.FormatInt(cogsDeniedCount, 10),
+			"ihadr_referred_count":        strconv.FormatInt(ihadrReferredCount, 10),
+			"ihadr_settled_count":         strconv.FormatInt(ihadrSettledCount, 10),
+			"ihadr_escalated_count":       strconv.FormatInt(ihadrEscalatedCount, 10),
+			"total_recovered_kes":         totalRecoveredKes,
+			"dt_filings_count":            strconv.FormatInt(dtFilingsCount, 10),
+			"dt_total_dispositions":       strconv.FormatInt(dtTotalDispositions, 10),
+			"active_suspensions_count":    strconv.FormatInt(activeSuspensionsCount, 10),
+			"active_strikeoffs_count":     strconv.FormatInt(activeStrikeoffsCount, 10),
+			"outreach_events_count":       strconv.FormatInt(outreachEventsCount, 10),
+			"outreach_students_reached":   strconv.FormatInt(outreachStudentsReached, 10),
 		}
 
 		// as_of is when the materialised view was last refreshed, not when this request ran.
-		snapshot := row.ComputedAt.UTC().Format(time.RFC3339)
+		snapshot := computedAt.UTC().Format(time.RFC3339)
 		res, err := vault.ScrubAggregateMetrics(ctx, &vaultpb.ScrubAggregateMetricsRequest{
 			TargetSystem:        vaultpb.ExportTargetSystem_EXPORT_TARGET_SYSTEM_OAG_DASHBOARD,
 			KAnonymityThreshold: scorecardKAnonymityThreshold,
@@ -162,6 +257,7 @@ func RegisterExecutiveRoutes(api huma.API, pool *pgxpool.Pool, vault vaultpb.Sov
 
 		body := scorecardBody{
 			AsOf:                 scrubbed.SnapshotTimestampUTC,
+			IncludesDemoData:     includesDemo,
 			ScrubSuppressedCells: int64(res.GetSuppressedCellsCount()),
 			CountyCells:          scrubbed.CountyCells,
 			SoppecCells:          scrubbed.SoppecCells,

@@ -73,7 +73,30 @@ func loadGRPCCredentials() (credentials.TransportCredentials, error) {
 	}), nil
 }
 
+func runHealthcheck() int {
+	client := &http.Client{Timeout: 2 * time.Second}
+	addr := envOr("HTTP_LISTEN_ADDR", "0.0.0.0:8081")
+	port := "8081"
+	if idx := strings.LastIndex(addr, ":"); idx >= 0 && idx+1 < len(addr) {
+		port = addr[idx+1:]
+	}
+	resp, err := client.Get("http://127.0.0.1:" + port + "/readyz")
+	if err != nil {
+		return 1
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode == http.StatusOK {
+		return 0
+	}
+	return 1
+}
+
 func main() {
+	for _, arg := range os.Args[1:] {
+		if arg == "--healthcheck" {
+			os.Exit(runHealthcheck())
+		}
+	}
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -186,11 +209,12 @@ func main() {
 	}
 	go scorecard.Run(ctx, pool, 5*time.Minute, 30*time.Second)
 
+	demoMode := appconfig.Truthy(os.Getenv("DEMO_MODE")) && !appconfig.IsProduction(os.Getenv("ENV"))
 	httptransport.RegisterRoutes(api, pool, auth)
 	httptransport.RegisterIntakeRoutes(api, pool, hasher, tracker, auth)
 	httptransport.RegisterPublicVerifyRoutes(api, pool, vaultClient)
 	httptransport.RegisterPublicTrackerRoutes(api, pool, tracker)
-	httptransport.RegisterExecutiveRoutes(api, pool, vaultClient)
+	httptransport.RegisterExecutiveRoutes(api, pool, vaultClient, demoMode)
 	httptransport.RegisterVaultRoutes(api, pool, vaultClient, temporalClient, auth)
 	httptransport.RegisterSection53ServiceRoutes(api, pool, auth)
 

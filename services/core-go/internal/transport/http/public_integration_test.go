@@ -100,7 +100,7 @@ func TestPublicVerifyIntegration(t *testing.T) {
 	ctx := t.Context()
 	year := 2090 + rand.IntN(9)
 	base := rand.IntN(80000) + 1000
-	serial := func(i int) string { return fmt.Sprintf("COGS-%d-%05d", year, base+i) }
+	serial := func(i int) string { return fmt.Sprintf("COGS-DEMO-%d-%05d", year, base+i) }
 	roll := func(i int) string { return fmt.Sprintf("P.105/%d/%02d", 90000+base%9000+i, 26) }
 
 	// Synthetic fixtures: one advocate per verdict.
@@ -187,7 +187,7 @@ func TestPublicVerifySignatureStates(t *testing.T) {
 	ctx := t.Context()
 	year := 2080 + rand.IntN(9)
 	base := rand.IntN(70000) + 1000
-	serial := func(i int) string { return fmt.Sprintf("COGS-%d-%05d", year, base+i) }
+	serial := func(i int) string { return fmt.Sprintf("COGS-DEMO-%d-%05d", year, base+i) }
 	roll := func(i int) string { return fmt.Sprintf("P.105/%d/%02d", 80000+base%9000+i, 26) }
 
 	insert := func(i int, signed bool, token string) {
@@ -303,7 +303,7 @@ func TestExecutiveScorecardIntegration(t *testing.T) {
 
 	vault := &fakeVault{}
 	router := chi.NewMux()
-	RegisterExecutiveRoutes(humachi.New(router, huma.DefaultConfig("test", "1")), pool, vault)
+	RegisterExecutiveRoutes(humachi.New(router, huma.DefaultConfig("test", "1")), pool, vault, false)
 
 	code, body := get(router, "/api/v1/executive/scorecard")
 	if code != http.StatusOK {
