@@ -10,6 +10,8 @@
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "check:headers": "node scripts/check-headers.mjs",
+    "check:bundles": "node scripts/check-public-bundles.mjs",
+    "test:bff": "node --no-warnings --test scripts/bff-integration-test.mjs",
     "codegen:api": "openapi-typescript ../contracts/openapi/accmis-v1.yaml -o src/types/generated/accmis-api.d.ts"
   },
   "dependencies": {

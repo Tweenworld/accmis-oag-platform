@@ -49,7 +49,12 @@ const pages = await findPages(APP_DIR);
 const routes = [...new Set(pages.map(toRoute))].sort();
 const skipped = routes.filter((r) => r === null).length;
 const targets = routes.filter((r) => r !== null).map((path) => ({ path, expect: "page" }));
+// Route handlers are not pages, so they are listed explicitly. `/api/auth/session` is the one the
+// shell calls on every load; it must carry the same boundary headers as a page.
+targets.push({ path: "/api/auth/session", expect: "page" });
 targets.push({ path: `/__header-check-unknown-${Date.now()}`, expect: "404" });
+
+const REQUIRE_ROBOTS_NOINDEX = process.env.REQUIRE_ROBOTS_NOINDEX === "true";
 
 const rows = [];
 let failed = false;
@@ -70,6 +75,12 @@ for (const { path, expect } of targets) {
     const value = res.headers.get(name);
     if (value === null) problems.push(`missing ${name}`);
     else if (!ok(value)) problems.push(`bad ${name}: ${value}`);
+  }
+  if (REQUIRE_ROBOTS_NOINDEX) {
+    const robots = res.headers.get("x-robots-tag") ?? "";
+    if (!robots.includes("noindex") || !robots.includes("noarchive")) {
+      problems.push(`bad x-robots-tag: ${robots || "(missing)"}`);
+    }
   }
   if (problems.length > 0) failed = true;
   rows.push({ path, status: res.status, result: problems.length === 0 ? "PASS" : `FAIL ${problems.join("; ")}` });

@@ -1,7 +1,6 @@
 import createClient, { type Middleware } from "openapi-fetch";
 import { z } from "zod";
 import type { components } from "../types/generated/accmis-api";
-import { getStaffToken } from "./access-token";
 
 /*
  * Typed access to the ACCMIS API.
@@ -12,8 +11,9 @@ import { getStaffToken } from "./access-token";
  * paths below mirror the Go handlers. Routes that exist only in the OpenAPI file are marked
  * "OpenAPI only": core-go does not serve them yet and the UI handles that honestly.
  *
- * Browsers call same-origin `/api/v1/...`; src/proxy.ts rewrites those requests to the backend
- * (INTERNAL_API_URL), so no CORS configuration and no public backend URL is needed.
+ * Browsers call same-origin `/api/v1/...`; the BFF forwarder at src/app/api/v1/[...path]/route.ts
+ * attaches the server-held access token and streams the request to INTERNAL_API_URL, so no CORS
+ * configuration and no public backend URL is needed.
  */
 
 // ------------------------------------------------------------------ backend location
@@ -320,16 +320,20 @@ export type ScorecardResponse = z.infer<typeof scorecardSchema>;
 // ------------------------------------------------------------------ client + middleware
 let requestCounter = 0;
 
-/** Adds X-Request-ID and, when a staff token is held in memory, the Bearer token. */
+/**
+ * Adds X-Request-ID and, on state-changing requests, `X-Requested-With`. The browser never holds
+ * an access token: the BFF attaches it, and `X-Requested-With` lets the BFF's CSRF check tell a
+ * same-origin page call from a cross-site form post.
+ */
 const authMiddleware: Middleware = {
   async onRequest({ request }) {
     if (!request.headers.has("X-Request-ID")) {
       requestCounter += 1;
       request.headers.set("X-Request-ID", `${crypto.randomUUID()}-${requestCounter}`);
     }
-    const token = getStaffToken();
-    if (token !== null && !request.headers.has("Authorization")) {
-      request.headers.set("Authorization", `Bearer ${token}`);
+    const method = request.method.toUpperCase();
+    if (method !== "GET" && method !== "HEAD" && !request.headers.has("X-Requested-With")) {
+      request.headers.set("X-Requested-With", "accmis-bff");
     }
     return request;
   },
@@ -339,7 +343,7 @@ function browserBaseUrl(): string {
   return typeof window === "undefined" ? "http://localhost" : window.location.origin;
 }
 
-/** Browser client: same-origin `/api/v1`, rewritten to the backend by src/proxy.ts. */
+/** Browser client: same-origin `/api/v1`, forwarded by src/app/api/v1/[...path]/route.ts. */
 export const api = createClient<ContractPaths>({ baseUrl: browserBaseUrl(), headers: { Accept: "application/json" } });
 api.use(authMiddleware);
 

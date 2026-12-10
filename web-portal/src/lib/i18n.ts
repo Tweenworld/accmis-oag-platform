@@ -486,8 +486,12 @@ const STRINGS = {
     sw: r("Unahitaji msaada wa dharura? Piga 1199 (bila malipo, saa 24) au 999."),
   },
   "shell.demo": {
-    en: "Demonstration environment: sample data.",
-    sw: r("Mazingira ya maonyesho: data ya mfano."),
+    en: "Demonstration environment with synthetic data. Do not enter real personal information.",
+    sw: r("Mazingira ya maonyesho yenye data ya kubuni. Usiweke taarifa yoyote ya kibinafsi ya kweli."),
+  },
+  "shell.demoSession": {
+    en: "Demonstration session. All records are synthetic; do not enter real personal data.",
+    sw: r("Kipindi cha maonyesho. Kumbukumbu zote ni za kubuni; usiweke taarifa halisi za kibinafsi."),
   },
   "shell.staffSignIn": { en: "Staff and advocates: sign in", sw: r("Watendaji na mawakili: ingia") },
 
@@ -495,6 +499,10 @@ const STRINGS = {
   "shell.workstation": { en: "Workstation", sw: r("Eneo la kazi") },
   "shell.signIn": { en: "Sign in", sw: r("Ingia") },
   "shell.signOut": { en: "Sign out", sw: r("Toka") },
+  "shell.signOutFailed": {
+    en: "Sign-out did not complete. Try again.",
+    sw: r("Kutoka hakukamilika. Jaribu tena."),
+  },
   "shell.signedIn": { en: "Signed in as {role}", sw: r("Umeingia kama {role}") },
   "shell.noSession": { en: "No staff session", sw: r("Hakuna kipindi cha mtendaji") },
   "shell.demoTools": { en: "Demonstration tools", sw: r("Zana za maonyesho") },
@@ -559,15 +567,36 @@ const STRINGS = {
   },
   "signin.bff": { en: "Continue to sign in", sw: r("Endelea kuingia") },
   "signin.demoLead": {
-    en: "Demonstration sign-in. Choose the role you want to open. Calls to the Commission's systems need an access token, which you can supply below.",
-    sw: r("Kuingia kwa maonyesho. Chagua jukumu unalotaka kufungua. Maombi kwenye mifumo ya Tume yanahitaji tokeni ya ufikiaji, unayoweza kuweka hapa chini."),
+    en: "Demonstration sign-in. Choose a role and enter the shared demonstration passphrase. Every identity here is synthetic.",
+    sw: r("Kuingia kwa maonyesho. Chagua jukumu na uweke neno la siri la maonyesho. Watambulisho wote hapa ni wa kubuni."),
   },
+  "signin.passphrase": { en: "Demonstration passphrase", sw: r("Neno la siri la maonyesho") },
+  "signin.demoNote": {
+    en: "All records in this environment are synthetic. Do not enter real personal data.",
+    sw: r("Kumbukumbu zote katika mazingira haya ni za kubuni. Usiweke taarifa halisi za kibinafsi."),
+  },
+  "signin.signInAs": { en: "Sign in as {role}", sw: r("Ingia kama {role}") },
+  "signin.working": { en: "Signing in…", sw: r("Inaingia…") },
+  "signin.error.passphrase": { en: "That passphrase was not accepted.", sw: r("Neno la siri halikukubaliwa.") },
+  "signin.error.rate": {
+    en: "Too many attempts. Wait a few minutes and try again.",
+    sw: r("Majaribio mengi mno. Subiri dakika chache kisha ujaribu tena."),
+  },
+  "signin.error.unavailable": {
+    en: "Demonstration sign-in is unavailable right now.",
+    sw: r("Kuingia kwa maonyesho hakupatikani sasa hivi."),
+  },
+  "signin.error.generic": { en: "Sign-in did not complete. Try again.", sw: r("Kuingia hakukamilika. Jaribu tena.") },
   "signin.clerk": { en: "Counter clerk", sw: r("Karani wa kaunta") },
   "signin.clerk.body": { en: "Log walk-in complaints at the counter.", sw: r("Andika malalamiko ya wateja kaunta.") },
   "signin.advocate": { en: "Advocate", sw: r("Wakili") },
   "signin.advocate.body": { en: "Answer a complaint count by count.", sw: r("Jibu malalamiko kipengele kwa kipengele.") },
-  "signin.counsel": { en: "State Counsel, mediator or supervisor", sw: r("Wakili wa Serikali, mpatanishi au msimamizi") },
+  "signin.counsel": { en: "State Counsel", sw: r("Wakili wa Serikali") },
   "signin.counsel.body": { en: "Review evidence and record decisions.", sw: r("Kagua ushahidi na uandike maamuzi.") },
+  "signin.mediator": { en: "Mediator", sw: r("Mpatanishi") },
+  "signin.mediator.body": { en: "Open the confidential mediation room.", sw: r("Fungua chumba cha upatanishi cha siri.") },
+  "signin.supervisor": { en: "Supervisor", sw: r("Msimamizi") },
+  "signin.supervisor.body": { en: "Review and approve decisions.", sw: r("Kagua na uidhinishe maamuzi.") },
   "signin.go": { en: "Open", sw: r("Fungua") },
 
   // ---------------------------------------------------------------- workstation gate
@@ -575,6 +604,11 @@ const STRINGS = {
   "workstation.unavailable.body": {
     en: "Staff and advocate services open here once Commission sign-in is connected. Until then, please use a Commission counter.",
     sw: r("Huduma za watendaji na mawakili zitafunguliwa hapa mara kuingia kwa Tume kuunganishwa. Hadi wakati huo, tafadhali tumia kaunta ya Tume."),
+  },
+  "workstation.denied.title": { en: "This page is not open to your role", sw: r("Ukurasa huu haujafunguliwa kwa jukumu lako") },
+  "workstation.denied.body": {
+    en: "Your session role ({role}) cannot open this workstation. If you believe this is wrong, contact the Commission's system administrator.",
+    sw: r("Jukumu la kipindi chako ({role}) haliwezi kufungua eneo hili la kazi. Ikiwa unaona hii si sahihi, wasiliana na msimamizi wa mfumo wa Tume."),
   },
 
   // ---------------------------------------------------------------- demo token bar

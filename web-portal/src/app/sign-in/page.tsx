@@ -1,27 +1,38 @@
 import Link from "next/link";
-import { StaffTokenBar } from "../../components/StaffTokenBar";
-import { en } from "../../lib/i18n";
-import { AUTH_BFF_ENABLED, DEMO_MODE } from "../../lib/runtime-flags";
+import { SignInForm } from "../../components/SignInForm";
+import { en, type StringKey } from "../../lib/i18n";
+import { AUTH_BFF_ENABLED } from "../../lib/runtime-flags";
+import { isDemoModeEnabled } from "../../lib/server/bff-config";
+import { safeReturnTo } from "../../lib/server/login-state";
 
 /*
  * Single entry for staff and advocates.
  *
- * - No BFF and no demo mode (production): plain statement that sign-in is not available yet. No
- *   link to a login URL that does not exist.
- * - Demo mode: a persona selector, then the demo token bar (memory-only token) so calls can be
- *   attempted. Each persona opens its own role's start page.
- * - BFF enabled: the button starts the BFF login flow at /api/auth/login, the route the BFF owns.
+ * - No BFF and no demo mode (production without sign-in): a plain statement, no dead link.
+ * - BFF enabled: one button starts the OIDC authorization-code flow at /api/auth/login.
+ * - Demo mode: the shared demonstration passphrase and synthetic personas, handled by
+ *   /api/auth/demo-login. The server decides this; the browser cannot switch it on.
  */
 
-const PERSONAS = [
-  { href: "/triage", title: "signin.clerk", body: "signin.clerk.body" },
-  { href: "/reply", title: "signin.advocate", body: "signin.advocate.body" },
-  { href: "/cases", title: "signin.counsel", body: "signin.counsel.body" },
-] as const;
+const DEMO_PERSONAS: readonly { id: string; labelKey: StringKey; bodyKey: StringKey }[] = [
+  { id: "clerk", labelKey: "signin.clerk", bodyKey: "signin.clerk.body" },
+  { id: "advocate", labelKey: "signin.advocate", bodyKey: "signin.advocate.body" },
+  { id: "counsel", labelKey: "signin.counsel", bodyKey: "signin.counsel.body" },
+  { id: "mediator", labelKey: "signin.mediator", bodyKey: "signin.mediator.body" },
+  { id: "supervisor", labelKey: "signin.supervisor", bodyKey: "signin.supervisor.body" },
+];
 
-export default function SignInPage() {
-  const demo = DEMO_MODE;
+export default async function SignInPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ returnTo?: string; error?: string }>;
+}) {
+  const params = await searchParams;
+  const demo = isDemoModeEnabled();
   const bff = AUTH_BFF_ENABLED;
+  const returnTo = safeReturnTo(params.returnTo ?? null);
+  const errorCode = typeof params.error === "string" ? params.error : null;
+  const initialError = errorCode !== null && errorCode !== "cancelled" ? en("signin.error.generic") : null;
 
   return (
     <div className="flex min-h-screen flex-col">
@@ -55,38 +66,14 @@ export default function SignInPage() {
           <p className="rounded-lg border border-strong bg-surface p-4 text-base">{en("workstation.unavailable.body")}</p>
         )}
 
-        {bff && (
-          <p>
-            <a
-              href="/api/auth/login"
-              className="inline-flex min-h-12 items-center rounded-lg bg-navy px-5 text-base font-bold text-white"
-            >
-              {en("signin.bff")}
-            </a>
-          </p>
-        )}
-
-        {!bff && demo && (
-          <>
-            {/* Same fixed marker as the token bar: not translated, because the isolation gate
-                searches for it. */}
-            <p className="text-base font-bold">DEMO ONLY</p>
-            <ul className="grid gap-3 sm:grid-cols-3">
-              {PERSONAS.map((persona) => (
-                <li key={persona.href}>
-                  <Link
-                    href={persona.href}
-                    className="flex h-full min-h-14 flex-col gap-1 rounded-xl border border-strong bg-surface p-4 hover:bg-elevated"
-                  >
-                    <span className="text-base font-bold text-navy">{en(persona.title)}</span>
-                    <span className="text-sm text-ink-2">{en(persona.body)}</span>
-                    <span className="mt-auto text-sm font-semibold text-navy">{en("signin.go")} →</span>
-                  </Link>
-                </li>
-              ))}
-            </ul>
-            <StaffTokenBar />
-          </>
+        {(bff || demo) && (
+          <SignInForm
+            bff={bff}
+            demo={demo}
+            personas={DEMO_PERSONAS}
+            returnTo={returnTo}
+            initialError={initialError}
+          />
         )}
       </main>
     </div>

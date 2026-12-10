@@ -6,9 +6,13 @@ import { NextResponse, type NextRequest } from "next/server";
  * - Every matched response is uncacheable and carries the security headers below.
  * - X-Request-ID is propagated when well-formed, otherwise created, on both request and response.
  * - Client-supplied X-Actor-* identity headers are dropped (core-go also strips them).
- * - Same-origin /api/v1/* calls from the browser are rewritten to the backend named by the
- *   server-only INTERNAL_API_URL (compose: http://kong:8000), so the backend address and CORS never
- *   reach the browser. Without a configured backend the API answers 503 problem+json.
+ * - A request to a workstation path with no session cookie is redirected to /sign-in. This is a
+ *   convenience only: it never reads Valkey and never decides whether a session is valid. The
+ *   workstation layout and each page perform the real server-side check.
+ * - Demo deployments add `X-Robots-Tag: noindex`.
+ *
+ * `/api/v1/*` is not rewritten here: the BFF forwarder at src/app/api/v1/[...path]/route.ts owns
+ * authentication and streaming, so the backend address still never reaches the browser.
  */
 
 const SECURITY_HEADERS: Record<string, string> = {
@@ -24,15 +28,10 @@ const SECURITY_HEADERS: Record<string, string> = {
 };
 
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9._:-]{8,128}$/;
+const WORKSTATION_PREFIXES = ["/triage", "/reply", "/cases"] as const;
 
-function backendOrigin(): string | null {
-  const raw = (process.env.INTERNAL_API_URL ?? process.env.INTERNAL_API_BASE_URL ?? "").trim();
-  if (raw === "") return null;
-  try {
-    return new URL(raw).origin;
-  } catch {
-    return null;
-  }
+function isWorkstationPath(pathname: string): boolean {
+  return WORKSTATION_PREFIXES.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
 }
 
 export function proxy(request: NextRequest) {
@@ -45,23 +44,22 @@ export function proxy(request: NextRequest) {
   }
   forwarded.set("x-request-id", requestId);
 
+  const hasSessionCookie =
+    request.cookies.has("__Host-accmis_sid") || request.cookies.has("accmis_sid");
+
   let response: NextResponse;
-  if (request.nextUrl.pathname.startsWith("/api/v1/")) {
-    const origin = backendOrigin();
-    if (origin === null) {
-      response = NextResponse.json(
-        { title: "Service Unavailable", status: 503, detail: "API backend is not configured (INTERNAL_API_URL)." },
-        { status: 503, headers: { "Content-Type": "application/problem+json" } },
-      );
-    } else {
-      const target = new URL(`${request.nextUrl.pathname}${request.nextUrl.search}`, origin);
-      response = NextResponse.rewrite(target, { request: { headers: forwarded } });
-    }
+  if (isWorkstationPath(request.nextUrl.pathname) && !hasSessionCookie) {
+    const signIn = new URL("/sign-in", request.url);
+    signIn.searchParams.set("returnTo", `${request.nextUrl.pathname}${request.nextUrl.search}`);
+    response = NextResponse.redirect(signIn);
   } else {
     response = NextResponse.next({ request: { headers: forwarded } });
   }
 
   for (const [name, value] of Object.entries(SECURITY_HEADERS)) response.headers.set(name, value);
+  if (process.env.DEMO_MODE === "true") {
+    response.headers.set("X-Robots-Tag", "noindex, nofollow, noarchive");
+  }
   response.headers.set("X-Request-ID", requestId);
   return response;
 }
