@@ -69,4 +69,40 @@ else {
 Write-Warning "SeaweedFS 3.85 does not support S3 Object Lock or retention; the local WORM bucket is not immutable."
 Write-Warning "OpenBao runs in dev mode (in-memory state, fixed root token, keys lost on recreation)."
 
+# Demo realm persona passwords (Slice 3a). The realm import creates synthetic users without
+# credentials; the password comes from DEMO_PERSONA_PASSWORD (>= 12 chars) and is set through the
+# Keycloak Admin API from inside the container. Nothing is written to disk or committed.
+$demoPersonaPassword = $env:DEMO_PERSONA_PASSWORD
+$demoRealm = if ($env:DEMO_REALM) { $env:DEMO_REALM } else { "acc-demo" }
+$kcAdminPassword = if ($env:KEYCLOAK_ADMIN_PASSWORD) { $env:KEYCLOAK_ADMIN_PASSWORD } else { "dev_kc_admin_secret" }
+
+if (-not $demoPersonaPassword -or $demoPersonaPassword.Length -lt 12) {
+    Write-Warning "DEMO_PERSONA_PASSWORD is unset or shorter than 12; demo personas stay disabled."
+}
+else {
+    Write-Host "==> Provisioning demo persona passwords in realm '$demoRealm'..."
+    function Invoke-Kcadm {
+        param([string[]]$KcArgs)
+        & docker compose -f docker-compose.yml exec -T keycloak /opt/keycloak/bin/kcadm.sh @KcArgs
+    }
+
+    $kcReady = $false
+    for ($i = 0; $i -lt 60; $i++) {
+        Invoke-Kcadm @("config", "credentials", "--server", "http://localhost:8080", "--realm", "master", "--user", "admin", "--password", $kcAdminPassword) *> $null
+        if ($LASTEXITCODE -eq 0) { $kcReady = $true; break }
+        Start-Sleep -Seconds 2
+    }
+
+    if (-not $kcReady) {
+        Write-Warning "Keycloak admin endpoint did not become ready; personas not provisioned."
+    }
+    else {
+        foreach ($user in @("demo-clerk", "demo-advocate", "demo-counsel", "demo-mediator", "demo-supervisor")) {
+            Invoke-Kcadm @("set-password", "-r", $demoRealm, "--username", $user, "--new-password", $demoPersonaPassword) *> $null
+            if ($LASTEXITCODE -eq 0) { Write-Host "    $user password set." }
+            else { Write-Warning "    $user set-password failed (is the demo realm imported?)." }
+        }
+    }
+}
+
 Write-Host "==> Infrastructure bootstrap complete."

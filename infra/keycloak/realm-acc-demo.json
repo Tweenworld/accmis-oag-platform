@@ -1,0 +1,153 @@
+{
+  "realm": "acc-demo",
+  "enabled": true,
+  "displayName": "ACCMIS Demonstration Realm (Synthetic Personas Only)",
+  "registrationAllowed": false,
+  "resetPasswordAllowed": false,
+  "loginWithEmailAllowed": true,
+  "duplicateEmailsAllowed": false,
+  "bruteForceProtected": true,
+  "ssoSessionIdleTimeout": 1800,
+  "ssoSessionMaxLifespan": 28800,
+  "accessTokenLifespan": 300,
+  "revokeRefreshToken": true,
+  "refreshTokenMaxReuse": 0,
+  "roles": {
+    "realm": [
+      { "name": "CLERK", "description": "Walk-in counter & registry clerk" },
+      { "name": "COUNSEL", "description": "Investigating State Counsel" },
+      { "name": "PROSECUTOR", "description": "Disciplinary Tribunal prosecutor" },
+      { "name": "MEDIATOR", "description": "IHADR accredited mediator" },
+      { "name": "SUPERVISOR", "description": "Commission supervisor / team lead" },
+      { "name": "COMMISSIONER", "description": "Commission member" },
+      { "name": "AUDITOR", "description": "Internal / statutory auditor" },
+      { "name": "ADMIN", "description": "System administrator" },
+      { "name": "ADVOCATE", "description": "Respondent Advocate (P.105 roll)" },
+      { "name": "CITIZEN", "description": "Authenticated citizen portal actor" }
+    ]
+  },
+  "clients": [
+    {
+      "clientId": "accmis-web-portal",
+      "name": "ACCMIS Demo Web Portal",
+      "enabled": true,
+      "publicClient": true,
+      "protocol": "openid-connect",
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "attributes": {
+        "pkce.code.challenge.method": "S256"
+      },
+      "redirectUris": [
+        "http://localhost:3000/api/auth/callback"
+      ],
+      "webOrigins": [
+        "http://localhost:3000"
+      ]
+    },
+    {
+      "clientId": "accmis-demo-bff",
+      "name": "ACCMIS Demo BFF Direct Grant Client (Demo Realm Only)",
+      "enabled": true,
+      "publicClient": true,
+      "protocol": "openid-connect",
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": true,
+      "serviceAccountsEnabled": false,
+      "fullScopeAllowed": true,
+      "protocolMappers": [
+        {
+          "name": "accmis-core-go-api-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.client.audience": "accmis-core-go-api",
+            "id.token.claim": "false",
+            "access.token.claim": "true",
+            "introspection.token.claim": "true"
+          }
+        },
+        {
+          "name": "p105-roll-number",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "consentRequired": false,
+          "config": {
+            "user.attribute": "p105_roll_number",
+            "claim.name": "p105_roll_number",
+            "jsonType.label": "String",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "accmis-core-go-api",
+      "name": "ACCMIS Core Go API",
+      "enabled": true,
+      "bearerOnly": true,
+      "publicClient": false,
+      "protocol": "openid-connect",
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false
+    }
+  ],
+  "users": [
+    {
+      "username": "demo-clerk",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Demo",
+      "lastName": "Clerk",
+      "email": "demo-clerk@example.invalid",
+      "realmRoles": ["CLERK"]
+    },
+    {
+      "username": "demo-advocate",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Demo",
+      "lastName": "Advocate",
+      "email": "demo-advocate@example.invalid",
+      "realmRoles": ["ADVOCATE"],
+      "attributes": {
+        "p105_roll_number": ["P.105/90001/26"]
+      }
+    },
+    {
+      "username": "demo-counsel",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Demo",
+      "lastName": "Counsel",
+      "email": "demo-counsel@example.invalid",
+      "realmRoles": ["COUNSEL"]
+    },
+    {
+      "username": "demo-mediator",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Demo",
+      "lastName": "Mediator",
+      "email": "demo-mediator@example.invalid",
+      "realmRoles": ["MEDIATOR"]
+    },
+    {
+      "username": "demo-supervisor",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Demo",
+      "lastName": "Supervisor",
+      "email": "demo-supervisor@example.invalid",
+      "realmRoles": ["SUPERVISOR"]
+    }
+  ]
+}

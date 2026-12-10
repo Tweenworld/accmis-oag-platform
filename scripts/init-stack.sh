@@ -81,4 +81,46 @@ echo "         object store that enforces Object Lock in COMPLIANCE mode." >&2
 echo "WARNING: OpenBao runs with the image default 'server -dev': in-memory state," >&2
 echo "         fixed root token, and keys lost on container recreation (R05/R30)." >&2
 
+# ---------------------------------------------------------------------------
+# Demo realm persona passwords (Slice 3a).
+#
+# The demo realm import creates synthetic users but no credentials. The password
+# must come from the environment (DEMO_PERSONA_PASSWORD, at least 12 characters)
+# and is set through the Keycloak Admin API from inside the container. Nothing is
+# written to disk and nothing is committed. With no password set, the personas
+# stay without credentials and /api/auth/demo-login answers 404.
+# ---------------------------------------------------------------------------
+DEMO_PERSONA_PASSWORD="${DEMO_PERSONA_PASSWORD:-}"
+DEMO_REALM="${DEMO_REALM:-acc-demo}"
+KEYCLOAK_ADMIN_PASSWORD="${KEYCLOAK_ADMIN_PASSWORD:-dev_kc_admin_secret}"
+
+if [ "${#DEMO_PERSONA_PASSWORD}" -lt 12 ]; then
+  echo "==> DEMO_PERSONA_PASSWORD is unset or shorter than 12; demo personas stay disabled." >&2
+else
+  echo "==> Provisioning demo persona passwords in realm '$DEMO_REALM'..."
+  kc() { $COMPOSE exec -T keycloak /opt/keycloak/bin/kcadm.sh "$@"; }
+
+  kc_ready=0
+  for _ in $(seq 1 60); do
+    if kc config credentials --server http://localhost:8080 --realm master \
+      --user admin --password "$KEYCLOAK_ADMIN_PASSWORD" >/dev/null 2>&1; then
+      kc_ready=1
+      break
+    fi
+    sleep 2
+  done
+
+  if [ "$kc_ready" -ne 1 ]; then
+    echo "    Keycloak admin endpoint did not become ready; personas not provisioned." >&2
+  else
+    for user in demo-clerk demo-advocate demo-counsel demo-mediator demo-supervisor; do
+      if kc set-password -r "$DEMO_REALM" --username "$user" --new-password "$DEMO_PERSONA_PASSWORD" >/dev/null 2>&1; then
+        echo "    $user: password set."
+      else
+        echo "    $user: set-password failed (is the demo realm imported?)." >&2
+      fi
+    done
+  fi
+fi
+
 echo "==> Infrastructure bootstrap complete."
