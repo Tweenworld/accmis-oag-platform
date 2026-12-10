@@ -319,7 +319,83 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/advocate/complaints/{complaintId}/reply": {
+    "/advocate/cases": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List served complaints scoped to the authenticated advocate roll (Slice 3b) */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Served complaints for the advocate */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            cases: components["schemas"]["AdvocateCaseSummary"][];
+                        };
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/advocate/cases/{complaintId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Retrieve served case counts, server deadline, and whistleblower-redacted narrative */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    complaintId: components["parameters"]["ComplaintIdPath"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Served case detail */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AdvocateCaseDetail"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/advocate/cases/{complaintId}/reply": {
         parameters: {
             query?: never;
             header?: never;
@@ -342,19 +418,17 @@ export interface paths {
             };
             requestBody: {
                 content: {
-                    "application/json": components["schemas"]["RespondentCountReplyRequest"];
+                    "application/json": components["schemas"]["AdvocateReplyRequest"];
                 };
             };
             responses: {
-                /** @description Reply recorded */
-                200: {
+                /** @description Reply recorded (new append-only version) */
+                201: {
                     headers: {
                         [name: string]: unknown;
                     };
                     content: {
-                        "application/json": {
-                            status?: string;
-                        };
+                        "application/json": components["schemas"]["AdvocateReplyResponse"];
                     };
                 };
             };
@@ -1208,6 +1282,97 @@ export interface components {
             respondent_plea_posture: "ADMIT_AND_PROPOSE_SETTLEMENT" | "DENY_WITH_SUBSTANTIVE_DEFENCE" | "PLEAD_FEE_DISPUTE_TAXATION" | "PRELIMINARY_OBJECTION";
             respondent_reply_text: string;
             exhibit_evidence_ids: string[];
+        };
+        AdvocateCaseSummary: {
+            /** Format: uuid */
+            complaint_id: string;
+            acc_ref_number: string;
+            current_state: string;
+            /** Format: date-time */
+            served_at: string;
+            /** Format: date-time */
+            section53_due_at?: string;
+            is_demo: boolean;
+        };
+        AdvocateCaseCount: {
+            /** Format: uuid */
+            allegation_id: string;
+            count_number: number;
+            soppec_code: string;
+            claimed_currency: string;
+            claimed_amount: components["schemas"]["DecimalMoney"];
+        };
+        AdvocateNarrative: {
+            /** @enum {string} */
+            status: "REDACTED" | "NOT_REQUIRED" | "WITHHELD";
+            text?: string;
+            replacement_count?: number;
+            withheld_reason?: string;
+        };
+        SafeHarborMonthsRange: {
+            min_months: number;
+            max_months: number;
+            setting_status: string;
+        };
+        AdvocateCaseDetail: {
+            /** Format: uuid */
+            complaint_id: string;
+            acc_ref_number: string;
+            current_state: string;
+            /** Format: date-time */
+            served_at: string;
+            /** Format: date-time */
+            section53_due_at?: string;
+            /** Format: date-time */
+            server_time: string;
+            is_past_due: boolean;
+            counts: components["schemas"]["AdvocateCaseCount"][];
+            alleged_principal_kes: components["schemas"]["DecimalMoney"];
+            has_non_kes_counts: boolean;
+            narrative: components["schemas"]["AdvocateNarrative"];
+            latest_reply_version: number;
+            safe_harbor_months: components["schemas"]["SafeHarborMonthsRange"];
+            is_demo: boolean;
+        };
+        AdvocateReplyCountInput: {
+            /** Format: uuid */
+            allegation_id: string;
+            /** @enum {string} */
+            respondent_plea_posture: "ADMIT_AND_PROPOSE_SETTLEMENT" | "DENY_WITH_SUBSTANTIVE_DEFENCE" | "PLEAD_FEE_DISPUTE_TAXATION" | "PRELIMINARY_OBJECTION";
+            respondent_reply_text: string;
+            exhibit_labels?: string[];
+        };
+        AdvocateSafeHarborInput: {
+            total_kes: components["schemas"]["DecimalMoney"];
+            months: number;
+            client_schedule_kes?: components["schemas"]["DecimalMoney"][];
+        };
+        AdvocateReplyRequest: {
+            counts: components["schemas"]["AdvocateReplyCountInput"][];
+            safe_harbor?: components["schemas"]["AdvocateSafeHarborInput"];
+        };
+        AdvocateSafeHarborResult: {
+            /** Format: uuid */
+            proposal_id: string;
+            status: string;
+            total_kes: components["schemas"]["DecimalMoney"];
+            months: number;
+            schedule_kes: components["schemas"]["DecimalMoney"][];
+            alleged_principal_kes: components["schemas"]["DecimalMoney"];
+            total_differs_from_alleged_principal: boolean;
+        };
+        AdvocateReplyResponse: {
+            /** Format: uuid */
+            reply_id: string;
+            /** Format: uuid */
+            complaint_id: string;
+            version: number;
+            is_late: boolean;
+            /** Format: date-time */
+            submitted_at: string;
+            /** Format: date-time */
+            section53_due_at?: string;
+            safe_harbor?: components["schemas"]["AdvocateSafeHarborResult"];
         };
         CoGSApplyRequest: {
             /** Format: uuid */

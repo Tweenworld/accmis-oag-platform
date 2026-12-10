@@ -222,6 +222,30 @@ test("client-sent Authorization and X-Actor-* headers have no effect", async () 
   assert.match(await escalation.text(), /mediator|row-level security|RLS/i);
 });
 
+test("JSON request bodies above the cap are refused before reaching the API", async () => {
+  const oversized = JSON.stringify({ narrative: "x".repeat(2 * 1024 * 1024) });
+  const tooLarge = await fetch(`${PORTAL}/api/v1/complaints/intake`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Idempotency-Key": crypto.randomUUID() },
+    body: oversized,
+    redirect: "manual",
+  });
+  assert.equal(tooLarge.status, 413, "oversized JSON must be refused by the forwarder");
+  assert.match(tooLarge.headers.get("content-type") ?? "", /application\/problem\+json/);
+  assert.match(tooLarge.headers.get("cache-control") ?? "", /(^|,\s*)no-store(,|$)/i);
+  const problem = await tooLarge.json();
+  assert.equal(problem.code, "ERR_PAYLOAD_TOO_LARGE");
+
+  // A normal-sized body must still reach the API (and fail its own validation, not the cap).
+  const normal = await fetch(`${PORTAL}/api/v1/complaints/intake`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Idempotency-Key": crypto.randomUUID() },
+    body: JSON.stringify({ narrative: "short" }),
+    redirect: "manual",
+  });
+  assert.notEqual(normal.status, 413, "a small JSON body must not trip the size cap");
+});
+
 test("cross-origin POST is refused and the custom header is required", async () => {
   const body = JSON.stringify({ persona: "clerk", passphrase: PASSPHRASE });
 

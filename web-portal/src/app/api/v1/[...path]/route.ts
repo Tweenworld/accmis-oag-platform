@@ -50,14 +50,69 @@ const FORWARDED_RESPONSE_HEADERS = [
 
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9._:-]{8,128}$/;
 
+// JSON bodies are capped here as well as in core-go. The browser never sends a JSON payload
+// anywhere near this size, but the forwarder must not buffer an arbitrary body before the
+// upstream gets a chance to reject it.
+const DEFAULT_MAX_JSON_BODY_BYTES = 1 << 20;
+
+function maxJSONBodyBytes(): number {
+  const raw = process.env.MAX_JSON_BODY_BYTES;
+  const parsed = raw === undefined ? Number.NaN : Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : DEFAULT_MAX_JSON_BODY_BYTES;
+}
+
+function isJSONContentType(value: string | null): boolean {
+  if (value === null) return false;
+  const mediaType = (value.split(";", 1)[0] ?? "").trim().toLowerCase();
+  return mediaType === "application/json" || mediaType.endsWith("+json");
+}
+
+type LimitedBody = { kind: "ok"; bytes: Uint8Array<ArrayBuffer> | null } | { kind: "too_large" };
+
+async function readBodyWithLimit(request: NextRequest, limit: number): Promise<LimitedBody> {
+  const declared = request.headers.get("content-length");
+  if (declared !== null) {
+    const declaredBytes = Number(declared);
+    if (Number.isFinite(declaredBytes) && declaredBytes > limit) return { kind: "too_large" };
+  }
+  if (request.body === null) return { kind: "ok", bytes: null };
+
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > limit) {
+      await reader.cancel().catch(() => undefined);
+      return { kind: "too_large" };
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(new ArrayBuffer(total));
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { kind: "ok", bytes };
+}
+
 function isPublicPath(pathname: string): boolean {
   if (PUBLIC_EXACT.has(pathname)) return true;
   return PUBLIC_PREFIXES.some((prefix) => pathname.startsWith(prefix));
 }
 
+function problemTitle(status: number): string {
+  if (status === 401) return "Unauthorized";
+  if (status === 413) return "Payload Too Large";
+  return "Error";
+}
+
 function problemResponse(status: number, code: string, detail: string): NextResponse {
   return NextResponse.json(
-    { type: "about:blank", title: status === 401 ? "Unauthorized" : "Error", status, code, detail },
+    { type: "about:blank", title: problemTitle(status), status, code, detail },
     { status, headers: { "Content-Type": "application/problem+json", "Cache-Control": "no-store" } },
   );
 }
@@ -98,12 +153,28 @@ async function forward(request: NextRequest): Promise<NextResponse> {
   const target = new URL(`${pathname}${request.nextUrl.search}`, origin);
 
   const hasBody = request.method !== "GET" && request.method !== "HEAD";
+  let body: BodyInit | undefined;
+  if (hasBody && isJSONContentType(request.headers.get("content-type"))) {
+    const limit = maxJSONBodyBytes();
+    const limited = await readBodyWithLimit(request, limit);
+    if (limited.kind === "too_large") {
+      return problemResponse(
+        413,
+        "ERR_PAYLOAD_TOO_LARGE",
+        `JSON request body exceeds the ${limit}-byte limit.`,
+      );
+    }
+    body = limited.bytes ?? undefined;
+  } else if (hasBody) {
+    body = request.body ?? undefined;
+  }
+
   let upstream: Response;
   try {
     upstream = await fetch(target, {
       method: request.method,
       headers,
-      body: hasBody ? request.body : undefined,
+      body,
       // Streaming a request body requires half-duplex in Node's fetch.
       duplex: "half",
       redirect: "manual",

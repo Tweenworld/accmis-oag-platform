@@ -70,8 +70,8 @@ export interface BatchApproveRequest {
   }[];
 }
 
-export type CountReplyRequest = components["schemas"]["RespondentCountReplyRequest"];
-export type PleaPosture = CountReplyRequest["respondent_plea_posture"];
+export type AdvocateReplyBody = components["schemas"]["AdvocateReplyRequest"];
+export type PleaPosture = components["schemas"]["AdvocateReplyCountInput"]["respondent_plea_posture"];
 export const PLEA_POSTURES: readonly PleaPosture[] = [
   "ADMIT_AND_PROPOSE_SETTLEMENT",
   "DENY_WITH_SUBSTANTIVE_DEFENCE",
@@ -165,13 +165,29 @@ export interface ContractPaths {
       responses: { 200: Json<unknown>; 409: Problem; default: Problem };
     };
   };
-  /** OpenAPI only: not served by core-go yet. One count per request. */
-  "/api/v1/advocate/complaints/{complaintId}/reply": {
+  /** advocate_reply.go: requires ADVOCATE (or ADMIN) role; scoped to advocate's P.105 roll. */
+  "/api/v1/advocate/cases": {
+    parameters: NoParams;
+    get: {
+      parameters: NoParams;
+      requestBody?: never;
+      responses: { 200: Json<unknown>; default: Problem };
+    };
+  };
+  "/api/v1/advocate/cases/{complaintId}": {
+    parameters: NoParams;
+    get: {
+      parameters: Params<never, { complaintId: string }>;
+      requestBody?: never;
+      responses: { 200: Json<unknown>; default: Problem };
+    };
+  };
+  "/api/v1/advocate/cases/{complaintId}/reply": {
     parameters: NoParams;
     post: {
-      parameters: Params<never, { complaintId: string }>;
-      requestBody: { content: { "application/json": CountReplyRequest } };
-      responses: { 200: Json<unknown>; default: Problem };
+      parameters: { query?: never; header: { "X-Idempotency-Key": string }; path: { complaintId: string }; cookie?: never };
+      requestBody: { content: { "application/json": AdvocateReplyBody } };
+      responses: { 201: Json<unknown>; default: Problem };
     };
   };
 }
@@ -478,14 +494,93 @@ export function formatKesExact(raw: string): string {
  * installments truncated to the cent, remainder cents on the final installment. A preview only;
  * the server's schedule is authoritative.
  */
-export function computeSafeHarborCentsSchedule(totalCents: bigint, months: number): bigint[] {
-  if (totalCents <= 0n || !Number.isInteger(months) || months < 1 || months > 36) return [];
+export function computeSafeHarborCentsSchedule(totalCents: bigint, months: number, maxMonths = 120): bigint[] {
+  if (totalCents <= 0n || !Number.isInteger(months) || months < 1 || months > maxMonths) return [];
   const count = BigInt(months);
   const base = totalCents / count;
   const schedule: bigint[] = Array.from({ length: months - 1 }, () => base);
   schedule.push(totalCents - base * (count - 1n));
   return schedule;
 }
+
+/** Formats cents as plain decimal string ("15000.00") for API comparison. */
+export function formatCentsToPlainDecimal(cents: bigint): string {
+  const negative = cents < 0n;
+  const abs = negative ? -cents : cents;
+  const whole = (abs / 100n).toString();
+  const frac = (abs % 100n).toString().padStart(2, "0");
+  return `${negative ? "-" : ""}${whole}.${frac}`;
+}
+
+export const advocateCaseSummarySchema = z.object({
+  complaint_id: z.string().uuid(),
+  acc_ref_number: z.string(),
+  current_state: z.string(),
+  served_at: z.string(),
+  section53_due_at: z.string().optional(),
+  is_demo: z.boolean(),
+});
+export type AdvocateCaseSummary = z.infer<typeof advocateCaseSummarySchema>;
+
+export const advocateCaseListSchema = z.object({
+  cases: z.array(advocateCaseSummarySchema),
+});
+
+export const advocateCaseDetailSchema = z.object({
+  complaint_id: z.string().uuid(),
+  acc_ref_number: z.string(),
+  current_state: z.string(),
+  served_at: z.string(),
+  section53_due_at: z.string().optional(),
+  server_time: z.string(),
+  is_past_due: z.boolean(),
+  counts: z.array(
+    z.object({
+      allegation_id: z.string().uuid(),
+      count_number: z.number().int(),
+      soppec_code: z.string(),
+      claimed_currency: z.string(),
+      claimed_amount: z.string(),
+    }),
+  ),
+  alleged_principal_kes: z.string(),
+  has_non_kes_counts: z.boolean(),
+  narrative: z.object({
+    status: z.enum(["REDACTED", "NOT_REQUIRED", "WITHHELD"]),
+    text: z.string().optional(),
+    replacement_count: z.number().int().optional(),
+    withheld_reason: z.string().optional(),
+  }),
+  latest_reply_version: z.number().int(),
+  safe_harbor_months: z.object({
+    min_months: z.number().int(),
+    max_months: z.number().int(),
+    setting_status: z.string(),
+  }),
+  is_demo: z.boolean(),
+});
+export type AdvocateCaseDetail = z.infer<typeof advocateCaseDetailSchema>;
+
+export const advocateReplyResponseSchema = z.object({
+  reply_id: z.string().uuid(),
+  complaint_id: z.string().uuid(),
+  version: z.number().int(),
+  is_late: z.boolean(),
+  submitted_at: z.string(),
+  section53_due_at: z.string().optional(),
+  safe_harbor: z
+    .object({
+      proposal_id: z.string().uuid(),
+      status: z.string(),
+      total_kes: z.string(),
+      months: z.number().int(),
+      schedule_kes: z.array(z.string()),
+      alleged_principal_kes: z.string(),
+      total_differs_from_alleged_principal: z.boolean(),
+    })
+    .optional(),
+});
+export type AdvocateReplyResponse = z.infer<typeof advocateReplyResponseSchema>;
 
 // ------------------------------------------------------------------ cached scorecard snapshot
 /**
