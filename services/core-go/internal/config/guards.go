@@ -4,6 +4,7 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 )
 
@@ -68,6 +69,37 @@ func EnforceSecretGuards(env string, getenv func(string) string) error {
 	trackingKey := strings.TrimSpace(getenv("TRACKING_CODE_KEY"))
 	if len(trackingKey) < 32 || trackingKey == "accmis-dev-only-tracking-code-key-not-for-prod-32b" {
 		return fmt.Errorf("refusing to start with ENV=production: TRACKING_CODE_KEY is missing, shorter than 32 bytes, or a development default")
+	}
+	return nil
+}
+
+// EnforceIssuerGuards refuses to start a production process if KEYCLOAK_ISSUER_URL is
+// missing or points at a demo realm (for example /realms/acc-demo).
+func EnforceIssuerGuards(env, issuerURL, jwksURL string) error {
+	if !IsProduction(env) {
+		return nil
+	}
+	trimmedIssuer := strings.TrimSpace(issuerURL)
+	if trimmedIssuer == "" {
+		return fmt.Errorf("refusing to start with ENV=production: KEYCLOAK_ISSUER_URL must be explicitly configured")
+	}
+	for label, raw := range map[string]string{
+		"KEYCLOAK_ISSUER_URL": trimmedIssuer,
+		"KEYCLOAK_JWKS_URL":   strings.TrimSpace(jwksURL),
+	} {
+		if raw == "" {
+			continue
+		}
+		parsed, err := url.Parse(raw)
+		if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+			return fmt.Errorf("refusing to start with ENV=production: %s is not a valid URL", label)
+		}
+		segments := strings.Split(strings.ToLower(strings.Trim(parsed.Path, "/")), "/")
+		for i := 0; i+1 < len(segments); i++ {
+			if segments[i] == "realms" && strings.Contains(segments[i+1], "demo") {
+				return fmt.Errorf("refusing to start with ENV=production: %s targets demo realm %q", label, segments[i+1])
+			}
+		}
 	}
 	return nil
 }

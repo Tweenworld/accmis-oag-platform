@@ -60,3 +60,25 @@ func TestEnforceSecretGuards(t *testing.T) {
 		}
 	}
 }
+
+func TestEnforceIssuerGuards(t *testing.T) {
+	if err := EnforceIssuerGuards("demo", "http://localhost:8080/realms/acc-demo", ""); err != nil {
+		t.Fatalf("expected demo env to allow acc-demo issuer, got %v", err)
+	}
+	if err := EnforceIssuerGuards("production", "https://sso.oag.go.ke/realms/acc-staff", "https://keycloak:8080/realms/acc-staff/protocol/openid-connect/certs"); err != nil {
+		t.Fatalf("expected production acc-staff issuer to pass, got %v", err)
+	}
+	for _, tc := range []struct {
+		issuer string
+		jwks   string
+	}{
+		{"", ""},
+		{"http://localhost:8080/realms/acc-demo", ""},
+		{"https://sso.oag.go.ke/realms/acc-staff", "http://keycloak:8080/realms/acc-demo/protocol/openid-connect/certs"},
+		{"not-a-url", ""},
+	} {
+		if err := EnforceIssuerGuards("production", tc.issuer, tc.jwks); err == nil {
+			t.Fatalf("expected EnforceIssuerGuards(production, %q, %q) to fail", tc.issuer, tc.jwks)
+		}
+	}
+}

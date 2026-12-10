@@ -111,6 +111,10 @@ func main() {
 		logger.Error("startup secret guard failed", "err", err)
 		os.Exit(1)
 	}
+	if err := appconfig.EnforceIssuerGuards(os.Getenv("ENV"), os.Getenv("KEYCLOAK_ISSUER_URL"), os.Getenv("KEYCLOAK_JWKS_URL")); err != nil {
+		logger.Error("startup issuer guard failed", "err", err)
+		os.Exit(1)
+	}
 
 	dbURL := os.Getenv("DATABASE_URL")
 	if dbURL == "" {
