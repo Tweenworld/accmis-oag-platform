@@ -30,6 +30,7 @@ type Querier interface {
 	// Detects potential duplicate or mass-victim syndicate filings via exact identity hash
 	// or BGE-M3 pgvector cosine similarity > 0.82 within a rolling window
 	FindHybridDuplicateComplaints(ctx context.Context, arg FindHybridDuplicateComplaintsParams) ([]FindHybridDuplicateComplaintsRow, error)
+	GetAdvocateCase(ctx context.Context, arg GetAdvocateCaseParams) (GetAdvocateCaseRow, error)
 	// Single-round-trip indexed evaluation for Constitution Art. 47 & High Court s.62 stays (R09, R21)
 	GetAdvocateCoGSClearanceFacts(ctx context.Context, advocateID uuid.UUID) (GetAdvocateCoGSClearanceFactsRow, error)
 	GetCoGSRequestByID(ctx context.Context, cogsID uuid.UUID) (CogsRequest, error)
@@ -55,12 +56,16 @@ type Querier interface {
 	// APPEND-ONLY AUDIT CHAIN (R30) — callers hold pg_advisory_xact_lock('audit_merkle_log')
 	// =============================================================================
 	GetLastAuditEntryHash(ctx context.Context) (string, error)
+	GetLatestAdvocateReply(ctx context.Context, complaintID uuid.UUID) (GetLatestAdvocateReplyRow, error)
 	GetLatestAuditMerkleHash(ctx context.Context) (string, error)
 	// Explicit columns: avg_citizen_csat_score is NULL until the first CSAT reply and is
 	// not part of the published 16-field scorecard, so it is not selected here.
 	GetQuarterlyAccScorecard(ctx context.Context) (GetQuarterlyAccScorecardRow, error)
 	GetQuarterlyAccScorecardDemo(ctx context.Context) (MvQuarterlyAccScorecardDemo, error)
 	GetS53ResponseWindowDays(ctx context.Context) (int32, error)
+	GetSafeHarborMonthsRange(ctx context.Context) (GetSafeHarborMonthsRangeRow, error)
+	// version, submitted_at, is_late and is_demo are overwritten by trg_prepare_advocate_reply.
+	InsertAdvocateReply(ctx context.Context, arg InsertAdvocateReplyParams) (InsertAdvocateReplyRow, error)
 	InsertAuditMerkleLog(ctx context.Context, arg InsertAuditMerkleLogParams) (AuditMerkleLog, error)
 	InsertCoGSRequest(ctx context.Context, arg InsertCoGSRequestParams) (CogsRequest, error)
 	InsertComplaintAllegation(ctx context.Context, arg InsertComplaintAllegationParams) (ComplaintAllegation, error)
@@ -71,6 +76,14 @@ type Querier interface {
 	// TRANSACTIONAL OUTBOX
 	// =============================================================================
 	InsertOutboxEvent(ctx context.Context, arg InsertOutboxEventParams) (Outbox, error)
+	InsertSafeHarborProposal(ctx context.Context, arg InsertSafeHarborProposalParams) (InsertSafeHarborProposalRow, error)
+	ListAdvocateCaseAllegations(ctx context.Context, complaintID uuid.UUID) ([]ListAdvocateCaseAllegationsRow, error)
+	// =============================================================================
+	// SLICE 3B: RESPONDENT ADVOCATE CASE VIEW + REPLY (R19, R41)
+	// Every query runs inside db.WithRLSContext with role ADVOCATE and app.p105_roll_number
+	// bound; the explicit roll/served predicates below repeat what the RLS policies enforce.
+	// =============================================================================
+	ListAdvocateServedCases(ctx context.Context, p105RollNumber string) ([]ListAdvocateServedCasesRow, error)
 	ListAllegationsByComplaint(ctx context.Context, complaintID uuid.UUID) ([]ComplaintAllegation, error)
 	// =============================================================================
 	// SCORECARD CELLS (R01, R05) — raw counts only; the Go layer scrubs via the vault.
@@ -81,6 +94,7 @@ type Querier interface {
 	// Returns 0 rows if app.user_role is PROSECUTOR/COUNSEL/CLERK due to FORCE ROW LEVEL SECURITY
 	ListIHADRNotesByComplaint(ctx context.Context, complaintID uuid.UUID) ([]IhadrMediationNote, error)
 	ListPendingOutboxEvents(ctx context.Context, batchSize int32) ([]Outbox, error)
+	ListRedactionTermsForComplaint(ctx context.Context, complaintID uuid.UUID) ([]string, error)
 	ListSoppecCategoryBreakdown(ctx context.Context) ([]VSoppecCategoryBreakdown, error)
 	ListSoppecCellsForScrub(ctx context.Context) ([]ListSoppecCellsForScrubRow, error)
 	ListSoppecCellsForScrubDemo(ctx context.Context) ([]ListSoppecCellsForScrubDemoRow, error)

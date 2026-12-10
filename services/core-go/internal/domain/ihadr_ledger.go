@@ -87,8 +87,17 @@ func ComputeNonCustodialLedgerEntry(in LedgerEntryInput, totalLiabilityKES, prio
 // GenerateSafeHarborSchedule splits an agreed principal into N cent-exact monthly
 // installments with remainder absorption on the final payment (R19).
 func GenerateSafeHarborSchedule(totalPrincipalKES decimal.Decimal, months int) ([]decimal.Decimal, error) {
-	if !totalPrincipalKES.GreaterThan(decimal.Zero) || months < 1 || months > 36 {
-		return nil, fmt.Errorf("ERR_INVALID_INSTALLMENT_PLAN: principal must be >0 and months 1..36")
+	return GenerateSafeHarborScheduleInRange(totalPrincipalKES, months, 1, 36)
+}
+
+// GenerateSafeHarborScheduleInRange is GenerateSafeHarborSchedule with the allowed month range
+// supplied by the caller (the advocate reply reads it from SAFE_HARBOR_MONTHS_RANGE).
+func GenerateSafeHarborScheduleInRange(totalPrincipalKES decimal.Decimal, months, minMonths, maxMonths int) ([]decimal.Decimal, error) {
+	if minMonths < 1 || maxMonths < minMonths {
+		return nil, fmt.Errorf("ERR_INVALID_INSTALLMENT_PLAN: invalid month range %d..%d", minMonths, maxMonths)
+	}
+	if !totalPrincipalKES.GreaterThan(decimal.Zero) || months < minMonths || months > maxMonths {
+		return nil, fmt.Errorf("ERR_INVALID_INSTALLMENT_PLAN: principal must be >0 and months %d..%d", minMonths, maxMonths)
 	}
 
 	// N16: Reject principals that are not whole cents (exactly 2 decimal places)

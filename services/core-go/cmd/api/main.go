@@ -180,6 +180,7 @@ func main() {
 	)
 	router := chi.NewMux()
 	router.Use(httptransport.StripActorHeaders)
+	router.Use(httptransport.LimitJSONRequestBody(httptransport.MaxJSONBodyBytesFromEnv()))
 	router.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"status":"ok","service":"accmis-core-go-api"}`))
@@ -221,6 +222,7 @@ func main() {
 	httptransport.RegisterExecutiveRoutes(api, pool, vaultClient, demoMode)
 	httptransport.RegisterVaultRoutes(api, pool, vaultClient, temporalClient, auth)
 	httptransport.RegisterSection53ServiceRoutes(api, pool, auth)
+	httptransport.RegisterAdvocateReplyRoutes(api, pool, vaultClient, auth)
 
 	srv := &http.Server{
 		Addr:              envOr("HTTP_LISTEN_ADDR", "0.0.0.0:8081"),

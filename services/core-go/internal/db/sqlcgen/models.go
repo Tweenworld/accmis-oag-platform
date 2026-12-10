@@ -30,6 +30,18 @@ type Advocate struct {
 	IsDemo              bool        `json:"is_demo"`
 }
 
+type AdvocateReply struct {
+	ReplyID          uuid.UUID `json:"reply_id"`
+	ComplaintID      uuid.UUID `json:"complaint_id"`
+	Version          int32     `json:"version"`
+	AdvocateSub      string    `json:"advocate_sub"`
+	P105RollNumber   string    `json:"p105_roll_number"`
+	ReplyPayloadJson []byte    `json:"reply_payload_json"`
+	IsLate           bool      `json:"is_late"`
+	SubmittedAt      time.Time `json:"submitted_at"`
+	IsDemo           bool      `json:"is_demo"`
+}
+
 type AdvocateSanction struct {
 	SanctionID            uuid.UUID   `json:"sanction_id"`
 	AdvocateID            uuid.UUID   `json:"advocate_id"`
@@ -379,6 +391,20 @@ type RecoveryLedgerEntry struct {
 	IsDemo                 bool                `json:"is_demo"`
 }
 
+type SafeHarborProposal struct {
+	ProposalID     uuid.UUID       `json:"proposal_id"`
+	ReplyID        uuid.UUID       `json:"reply_id"`
+	ComplaintID    uuid.UUID       `json:"complaint_id"`
+	AdvocateSub    string          `json:"advocate_sub"`
+	P105RollNumber string          `json:"p105_roll_number"`
+	TotalKes       decimal.Decimal `json:"total_kes"`
+	Months         int32           `json:"months"`
+	ScheduleJson   []byte          `json:"schedule_json"`
+	Status         string          `json:"status"`
+	CreatedAt      time.Time       `json:"created_at"`
+	IsDemo         bool            `json:"is_demo"`
+}
+
 type StaffOfficer struct {
 	OfficerID              uuid.UUID `json:"officer_id"`
 	KeycloakSub            string    `json:"keycloak_sub"`
@@ -458,4 +484,13 @@ type VSoppecCategoryBreakdownDemo struct {
 	DistinctComplaintsAffected int64           `json:"distinct_complaints_affected"`
 	SharePercentage            pgtype.Numeric  `json:"share_percentage"`
 	TotalClaimedKes            decimal.Decimal `json:"total_claimed_kes"`
+}
+
+type WhistleblowerRedactionTerm struct {
+	TermID       uuid.UUID `json:"term_id"`
+	HelpFormID   uuid.UUID `json:"help_form_id"`
+	Term         string    `json:"term"`
+	CreatedBySub string    `json:"created_by_sub"`
+	CreatedAt    time.Time `json:"created_at"`
+	IsDemo       bool      `json:"is_demo"`
 }

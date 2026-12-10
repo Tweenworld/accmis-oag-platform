@@ -11,8 +11,8 @@ import (
 )
 
 var (
-	ErrInvalidSecurityRole  = errors.New("ERR_INVALID_SECURITY_ROLE")
-	ErrMissingActorSubject  = errors.New("ERR_MISSING_ACTOR_SUBJECT")
+	ErrInvalidSecurityRole = errors.New("ERR_INVALID_SECURITY_ROLE")
+	ErrMissingActorSubject = errors.New("ERR_MISSING_ACTOR_SUBJECT")
 )
 
 // ActorClaims represents the authenticated Keycloak 26.8.2 OIDC/FIDO2 identity.
@@ -21,6 +21,9 @@ type ActorClaims struct {
 	Role           string // CLERK, COUNSEL, PROSECUTOR, MEDIATOR, SUPERVISOR, COMMISSIONER, AUDITOR, ADVOCATE, CITIZEN
 	OfficeRegionID string
 	ACR            string // e.g. "mfa" for FIDO2 step-up sessions
+	// P105RollNumber is the verified `p105_roll_number` token claim. It is bound to
+	// `app.p105_roll_number` only for the ADVOCATE role; every other role binds "".
+	P105RollNumber string
 }
 
 var allowedRLSRoles = map[string]bool{
@@ -67,12 +70,18 @@ func WithRLSContext(ctx context.Context, pool *pgxpool.Pool, claims ActorClaims,
 	// set_config(..., true) is equivalent to SET LOCAL and parameterizes safely against SQL injection.
 	// Both `app.current_role` (e2e contract) and `app.user_role` (001 policy) are bound to the same
 	// verified value; `app.actor_sub` mirrors `app.user_sub` for the ai_jobs owner policy.
+	// `app.p105_roll_number` scopes ADVOCATE callers to complaints served on their own roll.
+	roll := ""
+	if normalizedRole == "ADVOCATE" {
+		roll = strings.TrimSpace(claims.P105RollNumber)
+	}
 	if _, err := tx.Exec(ctx,
 		`SELECT set_config('app.user_role', $1, true),
 		        set_config('app.current_role', $1, true),
 		        set_config('app.user_sub', $2, true),
-		        set_config('app.actor_sub', $2, true)`,
-		normalizedRole, claims.Subject); err != nil {
+		        set_config('app.actor_sub', $2, true),
+		        set_config('app.p105_roll_number', $3, true)`,
+		normalizedRole, claims.Subject, roll); err != nil {
 		return fmt.Errorf("bind local rls session variables: %w", err)
 	}
 

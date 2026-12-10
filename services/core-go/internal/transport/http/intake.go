@@ -26,8 +26,6 @@ import (
 
 const (
 	intakeMaxNarrativeRunes = 20000
-	// One complaint per idempotency key; the key is reused by the client on retry.
-	idempotencyKeyHeader = "X-Idempotency-Key"
 )
 
 type intakeCrisisBody struct {
