@@ -122,6 +122,7 @@ codegen-sqlc: ## Generate type-safe Go queries from db/queries/*.sql via sqlc
 	cp db/migrations/007_slice1_hardening.sql db/sqlc_schema/007_slice1_hardening.sql
 	cp db/migrations/008_slice2b.sql db/sqlc_schema/008_slice2b.sql
 	cp db/migrations/009_slice2c.sql db/sqlc_schema/009_slice2c.sql
+	cp db/migrations/010_slice3b_advocate_reply.sql db/sqlc_schema/010_slice3b_advocate_reply.sql
 	cp db/migrations/008_slice2b.sql db/sqlc_schema/008_slice2b.sql
 	@echo "==> Generating sqlc Go data access layer..."
 	cd services/core-go && sqlc generate

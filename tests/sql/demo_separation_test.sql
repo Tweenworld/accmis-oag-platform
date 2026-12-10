@@ -21,7 +21,8 @@ BEGIN
     FOREACH t IN ARRAY ARRAY[
         'staff_officers', 'advocates', 'advocate_sanctions', 'officer_conflict_registry',
         'outreach_events', 'help_forms', 'complaints', 'complaint_allegations',
-        'evidence_objects', 'ihadr_mediation_notes', 'recovery_ledger_entries', 'cogs_requests'
+        'evidence_objects', 'ihadr_mediation_notes', 'recovery_ledger_entries', 'cogs_requests',
+        'whistleblower_redaction_terms', 'advocate_replies', 'safe_harbor_proposals'
     ] LOOP
         IF NOT EXISTS (
             SELECT 1
@@ -38,7 +39,7 @@ BEGIN
     IF missing <> '' THEN
         RAISE EXCEPTION 'FAIL: is_demo BOOLEAN NOT NULL DEFAULT FALSE missing on:%', missing;
     END IF;
-    RAISE NOTICE 'PASS: is_demo present and NOT NULL DEFAULT FALSE on all 12 data tables';
+    RAISE NOTICE 'PASS: is_demo present and NOT NULL DEFAULT FALSE on all 15 data tables';
 END $$;
 
 -- 2. Every plainly synthetic row is flagged. The markers below are the exact
@@ -104,7 +105,69 @@ BEGIN
     WHERE l.is_demo <> c.is_demo;
     IF n <> 0 THEN RAISE EXCEPTION 'FAIL: % ledger row(s) disagree with their complaint is_demo flag', n; END IF;
 
-    RAISE NOTICE 'PASS: is_demo flags agree across help_form -> complaint -> allegation/IHADR/ledger';
+    SELECT count(*) INTO n
+    FROM whistleblower_redaction_terms t
+    JOIN help_forms h ON h.help_form_id = t.help_form_id
+    WHERE t.is_demo <> h.is_demo;
+    IF n <> 0 THEN RAISE EXCEPTION 'FAIL: % redaction term(s) disagree with their help form is_demo flag', n; END IF;
+
+    SELECT count(*) INTO n
+    FROM advocate_replies r
+    JOIN complaints c ON c.complaint_id = r.complaint_id
+    WHERE r.is_demo <> c.is_demo;
+    IF n <> 0 THEN RAISE EXCEPTION 'FAIL: % advocate repl(ies) disagree with their complaint is_demo flag', n; END IF;
+
+    SELECT count(*) INTO n
+    FROM safe_harbor_proposals p
+    JOIN advocate_replies r ON r.reply_id = p.reply_id
+    WHERE p.is_demo <> r.is_demo;
+    IF n <> 0 THEN RAISE EXCEPTION 'FAIL: % safe-harbour proposal(s) disagree with their reply is_demo flag', n; END IF;
+
+    RAISE NOTICE 'PASS: is_demo flags agree across help_form -> complaint -> allegation/IHADR/ledger/reply/proposal/term';
+END $$;
+
+-- 3b. Slice 3b demo case: exactly one demo complaint is served on the demo advocate roll,
+--     it carries the synthetic informant term, and the funnel complaint count is unchanged.
+--     Skipped (with a notice) before `make seed-demo`.
+DO $$
+DECLARE
+    n BIGINT;
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM complaints WHERE acc_ref_number = 'ACC/2026/00118' AND is_demo) THEN
+        RAISE NOTICE 'SKIP: demo funnel not seeded; slice 3b demo case checks not applicable';
+        RETURN;
+    END IF;
+
+    SELECT count(*) INTO n
+    FROM complaints c
+    JOIN advocates a ON a.advocate_id = c.primary_advocate_id
+    WHERE a.p105_roll_number = 'P.105/90001/26'
+      AND c.s53_notice_served_at IS NOT NULL
+      AND c.is_demo;
+    IF n <> 1 THEN RAISE EXCEPTION 'FAIL: expected 1 served demo complaint on P.105/90001/26, found %', n; END IF;
+
+    SELECT count(*) INTO n
+    FROM complaints c
+    JOIN advocates a ON a.advocate_id = c.primary_advocate_id
+    WHERE a.p105_roll_number = 'P.105/90001/26' AND NOT c.is_demo;
+    IF n <> 0 THEN RAISE EXCEPTION 'FAIL: % real complaint(s) attached to the demo advocate roll', n; END IF;
+
+    SELECT count(*) INTO n
+    FROM whistleblower_redaction_terms t
+    JOIN complaints c ON c.help_form_id = t.help_form_id
+    JOIN help_forms h ON h.help_form_id = c.help_form_id
+    WHERE c.acc_ref_number = 'ACC/2026/00118'
+      AND t.is_demo
+      AND t.term = 'Kadogo Synthetic-Informant'
+      AND h.narrative_text ILIKE '%Kadogo Synthetic-Informant%'
+      AND h.is_whistleblower_protected
+      AND h.whistleblower_token = 'INF-2026-901';
+    IF n <> 1 THEN RAISE EXCEPTION 'FAIL: demo informant term / protected narrative not seeded as expected (%)', n; END IF;
+
+    SELECT count(*) INTO n FROM complaints WHERE is_demo AND acc_ref_number LIKE 'ACC/2026/%';
+    IF n <> 416 THEN RAISE EXCEPTION 'FAIL: demo ACC/2026 complaint count changed to % (expected 416)', n; END IF;
+
+    RAISE NOTICE 'PASS: slice 3b demo case served on P.105/90001/26 with synthetic informant term; 416 demo complaints unchanged';
 END $$;
 
 -- 4. The default is FALSE: a row inserted without the flag is never treated as demo.

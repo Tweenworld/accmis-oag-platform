@@ -307,6 +307,59 @@ END
 $$;
 
 -- =============================================================================
+-- 5b. SLICE 3B: ONE COMPLAINT SERVED ON THE DEMO ADVOCATE (P.105/90001/26)
+--     Reuses funnel complaint ACC/2026/00118 (PRELIMINARY_INQUIRY) so every demo KPI
+--     count stays exactly as above; only its respondent changes from 90005 to 90001.
+--     The narrative carries a plainly synthetic informant term that must be redacted
+--     before an advocate sees it. Service is recorded with the same column update and
+--     deadline trigger as RecordSection53ServiceDetails (db/queries/e2e_wiring.sql);
+--     the seed cannot write the Go-hashed audit-chain entry that the API path adds.
+--     Every statement is guarded so a re-run changes nothing.
+-- =============================================================================
+UPDATE help_forms hf
+SET is_whistleblower_protected = TRUE,
+    whistleblower_token = 'INF-2026-901',
+    narrative_text = 'Demo complaint (synthetic). The advocate received KES 150,000.00 for a land '
+        || 'transfer and has not accounted for it. Our neighbour Mzee Kadogo Synthetic-Informant '
+        || 'saw the cheque being banked and told us about it.'
+FROM complaints c
+WHERE c.help_form_id = hf.help_form_id
+  AND c.acc_ref_number = 'ACC/2026/00118'
+  AND c.is_demo
+  AND hf.is_demo
+  AND hf.whistleblower_token IS NULL;
+
+INSERT INTO whistleblower_redaction_terms (help_form_id, term, created_by_sub, is_demo)
+SELECT c.help_form_id, 'Kadogo Synthetic-Informant', 'sub-counsel-kamau', TRUE
+FROM complaints c
+WHERE c.acc_ref_number = 'ACC/2026/00118' AND c.is_demo
+ON CONFLICT (help_form_id, term) DO NOTHING;
+
+UPDATE complaints
+SET primary_advocate_id = '22222222-2222-7222-8222-000000000001',
+    updated_at = NOW()
+WHERE acc_ref_number = 'ACC/2026/00118'
+  AND is_demo
+  AND primary_advocate_id = '22222222-2222-7222-8222-000000000005';
+
+UPDATE complaints
+SET s53_notice_served_at = NOW() - INTERVAL '2 days',
+    s53_service_method = 'EMAIL',
+    s53_service_proof_ref = 'DEMO-S53-SERVICE-ACC-2026-00118',
+    s53_service_recorded_by = 'sub-counsel-kamau',
+    s53_service_recorded_at = NOW(),
+    s53_response_days = COALESCE((
+        SELECT (rule_value->>'days')::int FROM statutory_rules_bitemporal
+        WHERE rule_code = 'S53_RESPONSE_WINDOW_DAYS' AND valid_period @> CURRENT_DATE
+        LIMIT 1
+    ), 14),
+    updated_at = NOW()
+WHERE acc_ref_number = 'ACC/2026/00118'
+  AND is_demo
+  AND primary_advocate_id = '22222222-2222-7222-8222-000000000001'
+  AND s53_notice_served_at IS NULL;
+
+-- =============================================================================
 -- 6. ALIGN THE REGISTRATION SEQUENCE PAST THE FIXED DEMO NUMBERS
 --    The funnel above writes ACC/YYYY/NNNNN directly (it is reproducing existing
 --    registers), so the sequence must be advanced or the next real intake would

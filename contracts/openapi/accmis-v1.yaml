@@ -288,6 +288,222 @@ components:
             type: string
             format: uuid
 
+    AdvocateCaseSummary:
+      type: object
+      required: [complaint_id, acc_ref_number, current_state, served_at, is_demo]
+      properties:
+        complaint_id:
+          type: string
+          format: uuid
+        acc_ref_number:
+          type: string
+        current_state:
+          type: string
+        served_at:
+          type: string
+          format: date-time
+        section53_due_at:
+          type: string
+          format: date-time
+        is_demo:
+          type: boolean
+
+    AdvocateCaseCount:
+      type: object
+      required: [allegation_id, count_number, soppec_code, claimed_currency, claimed_amount]
+      properties:
+        allegation_id:
+          type: string
+          format: uuid
+        count_number:
+          type: integer
+        soppec_code:
+          type: string
+        claimed_currency:
+          type: string
+        claimed_amount:
+          $ref: "#/components/schemas/DecimalMoney"
+
+    AdvocateNarrative:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [REDACTED, NOT_REQUIRED, WITHHELD]
+        text:
+          type: string
+        replacement_count:
+          type: integer
+        withheld_reason:
+          type: string
+
+    SafeHarborMonthsRange:
+      type: object
+      required: [min_months, max_months, setting_status]
+      properties:
+        min_months:
+          type: integer
+        max_months:
+          type: integer
+        setting_status:
+          type: string
+
+    AdvocateCaseDetail:
+      type: object
+      required:
+        - complaint_id
+        - acc_ref_number
+        - current_state
+        - served_at
+        - server_time
+        - is_past_due
+        - counts
+        - alleged_principal_kes
+        - has_non_kes_counts
+        - narrative
+        - latest_reply_version
+        - safe_harbor_months
+        - is_demo
+      properties:
+        complaint_id:
+          type: string
+          format: uuid
+        acc_ref_number:
+          type: string
+        current_state:
+          type: string
+        served_at:
+          type: string
+          format: date-time
+        section53_due_at:
+          type: string
+          format: date-time
+        server_time:
+          type: string
+          format: date-time
+        is_past_due:
+          type: boolean
+        counts:
+          type: array
+          items:
+            $ref: "#/components/schemas/AdvocateCaseCount"
+        alleged_principal_kes:
+          $ref: "#/components/schemas/DecimalMoney"
+        has_non_kes_counts:
+          type: boolean
+        narrative:
+          $ref: "#/components/schemas/AdvocateNarrative"
+        latest_reply_version:
+          type: integer
+        safe_harbor_months:
+          $ref: "#/components/schemas/SafeHarborMonthsRange"
+        is_demo:
+          type: boolean
+
+    AdvocateReplyCountInput:
+      type: object
+      required: [allegation_id, respondent_plea_posture, respondent_reply_text]
+      properties:
+        allegation_id:
+          type: string
+          format: uuid
+        respondent_plea_posture:
+          type: string
+          enum:
+            - ADMIT_AND_PROPOSE_SETTLEMENT
+            - DENY_WITH_SUBSTANTIVE_DEFENCE
+            - PLEAD_FEE_DISPUTE_TAXATION
+            - PRELIMINARY_OBJECTION
+        respondent_reply_text:
+          type: string
+          minLength: 1
+          maxLength: 20000
+        exhibit_labels:
+          type: array
+          maxItems: 20
+          items:
+            type: string
+
+    AdvocateSafeHarborInput:
+      type: object
+      required: [total_kes, months]
+      properties:
+        total_kes:
+          $ref: "#/components/schemas/DecimalMoney"
+        months:
+          type: integer
+        client_schedule_kes:
+          type: array
+          maxItems: 120
+          items:
+            $ref: "#/components/schemas/DecimalMoney"
+
+    AdvocateReplyRequest:
+      type: object
+      required: [counts]
+      properties:
+        counts:
+          type: array
+          minItems: 1
+          maxItems: 13
+          items:
+            $ref: "#/components/schemas/AdvocateReplyCountInput"
+        safe_harbor:
+          $ref: "#/components/schemas/AdvocateSafeHarborInput"
+
+    AdvocateSafeHarborResult:
+      type: object
+      required:
+        - proposal_id
+        - status
+        - total_kes
+        - months
+        - schedule_kes
+        - alleged_principal_kes
+        - total_differs_from_alleged_principal
+      properties:
+        proposal_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+        total_kes:
+          $ref: "#/components/schemas/DecimalMoney"
+        months:
+          type: integer
+        schedule_kes:
+          type: array
+          items:
+            $ref: "#/components/schemas/DecimalMoney"
+        alleged_principal_kes:
+          $ref: "#/components/schemas/DecimalMoney"
+        total_differs_from_alleged_principal:
+          type: boolean
+
+    AdvocateReplyResponse:
+      type: object
+      required: [reply_id, complaint_id, version, is_late, submitted_at]
+      properties:
+        reply_id:
+          type: string
+          format: uuid
+        complaint_id:
+          type: string
+          format: uuid
+        version:
+          type: integer
+        is_late:
+          type: boolean
+        submitted_at:
+          type: string
+          format: date-time
+        section53_due_at:
+          type: string
+          format: date-time
+        safe_harbor:
+          $ref: "#/components/schemas/AdvocateSafeHarborResult"
+
     CoGSApplyRequest:
       type: object
       required: [advocate_id, ecitizen_payment_ref]
@@ -566,7 +782,37 @@ paths:
               schema:
                 $ref: "#/components/schemas/EvidenceSealResponse"
 
-  /advocate/complaints/{complaintId}/reply:
+  /advocate/cases:
+    get:
+      summary: List served complaints scoped to the authenticated advocate roll (Slice 3b)
+      responses:
+        "200":
+          description: Served complaints for the advocate
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [cases]
+                properties:
+                  cases:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/AdvocateCaseSummary"
+
+  /advocate/cases/{complaintId}:
+    get:
+      summary: Retrieve served case counts, server deadline, and whistleblower-redacted narrative
+      parameters:
+        - $ref: "#/components/parameters/ComplaintIdPath"
+      responses:
+        "200":
+          description: Served case detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdvocateCaseDetail"
+
+  /advocate/cases/{complaintId}/reply:
     post:
       summary: Structured count-by-count respondent advocate reply (R41)
       parameters:
@@ -577,17 +823,14 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/RespondentCountReplyRequest"
+              $ref: "#/components/schemas/AdvocateReplyRequest"
       responses:
-        "200":
-          description: Reply recorded
+        "201":
+          description: Reply recorded (new append-only version)
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  status:
-                    type: string
+                $ref: "#/components/schemas/AdvocateReplyResponse"
 
   /cogs/apply:
     post:

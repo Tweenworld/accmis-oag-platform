@@ -68,7 +68,10 @@ INSERT INTO statutory_rules_bitemporal (rule_code, valid_period, rule_value, gaz
     ('COMMISSION_QUORUM_MIN',    '[2015-01-01,)', '{"min_commissioners": 3}'::jsonb, 'Advocates Act Cap 16 s.53(2)', 'commissioner_chair'),
     ('DT_MAX_FINE_KES',          '[2015-01-01, 2024-07-01)', '{"max_fine_kes": "1000000.00"}'::jsonb, 'Statute Law (Misc. Amendments) Act 2014', 'commissioner_chair'),
     ('DT_MAX_FINE_KES',          '[2024-07-01,)', '{"max_fine_kes": "5000000.00"}'::jsonb, 'Legal Notice No. 112 of 2024', 'commissioner_chair'),
-    ('COGS_APPLICATION_FEE_KES', '[2020-01-01,)', '{"fee_kes": "1000.00", "validity_days": 90}'::jsonb, 'OAG Treasury Fee Schedule 2020', 'commissioner_chair')
+    ('COGS_APPLICATION_FEE_KES', '[2020-01-01,)', '{"fee_kes": "1000.00", "validity_days": 90}'::jsonb, 'OAG Treasury Fee Schedule 2020', 'commissioner_chair'),
+    -- Placeholder pending counsel review: no statute fixes this range. The API falls back to
+    -- 1..12 when the row is absent; the value is never hard-coded as 36.
+    ('SAFE_HARBOR_MONTHS_RANGE', '[2015-01-01,)', '{"min_months": 1, "max_months": 12, "status": "PENDING_COUNSEL_REVIEW"}'::jsonb, 'PENDING COUNSEL REVIEW (not gazetted)', 'pending_counsel_review')
 ON CONFLICT DO NOTHING;
 
 COMMIT;
