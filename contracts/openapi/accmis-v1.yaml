@@ -516,15 +516,97 @@ components:
 
     IHADRNoteRequest:
       type: object
-      required: [without_prejudice_notes_enc_b64, session_outcome]
+      required: [note_text, session_outcome]
       properties:
-        without_prejudice_notes_enc_b64:
+        note_text:
           type: string
+          minLength: 1
+          maxLength: 20000
         settlement_offer_kes:
           $ref: "#/components/schemas/DecimalMoney"
         session_outcome:
           type: string
           enum: [IN_PROGRESS, SETTLED, IMPASSE]
+
+    IHADRNoteItem:
+      type: object
+      required:
+        - note_id
+        - complaint_id
+        - mediator_officer_id
+        - session_date
+        - session_outcome
+        - note_text
+        - key_version
+        - created_by_sub
+        - created_at
+        - is_demo
+      properties:
+        note_id:
+          type: string
+          format: uuid
+        complaint_id:
+          type: string
+          format: uuid
+        mediator_officer_id:
+          type: string
+          format: uuid
+        session_date:
+          type: string
+          format: date-time
+        session_outcome:
+          type: string
+          enum: [IN_PROGRESS, SETTLED, IMPASSE]
+        settlement_offer_kes:
+          $ref: "#/components/schemas/DecimalMoney"
+        note_text:
+          type: string
+        key_version:
+          type: string
+        created_by_sub:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        is_demo:
+          type: boolean
+
+    WorkbenchCaseItem:
+      type: object
+      required:
+        - complaint_id
+        - acc_ref_number
+        - current_state
+        - security_tier
+        - office_region_id
+        - coi_attestation_signed
+        - is_demo
+      properties:
+        complaint_id:
+          type: string
+          format: uuid
+        acc_ref_number:
+          type: string
+        current_state:
+          type: string
+        security_tier:
+          type: string
+        office_region_id:
+          type: string
+        served_at:
+          type: string
+          format: date-time
+        section53_due_at:
+          type: string
+          format: date-time
+        coi_attestation_signed:
+          type: boolean
+        respondent_name:
+          type: string
+        respondent_roll_number:
+          type: string
+        is_demo:
+          type: boolean
 
     RecoveryLedgerEntryRequest:
       type: object
@@ -873,22 +955,52 @@ paths:
                     type: string
                     format: date-time
 
+  /workbench/cases:
+    get:
+      summary: List workbench cases (COUNSEL, MEDIATOR, SUPERVISOR; excludes ethical-wall files unless caller is on panel)
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 50
+            minimum: 1
+            maximum: 200
+      responses:
+        "200":
+          description: Workbench case list
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [cases]
+                properties:
+                  cases:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/WorkbenchCaseItem"
+
   /workbench/complaints/{complaintId}/ihadr-notes:
     get:
-      summary: Read IHADR Without Prejudice notes (Kernel RLS enforced) (R06)
+      summary: Read and decrypt IHADR Without Prejudice notes (MEDIATOR and AUDITOR only; Kernel RLS enforced) (R06)
       parameters:
         - $ref: "#/components/parameters/ComplaintIdPath"
       responses:
         "200":
-          description: Mediation notes (0 rows for non-mediators/non-auditors)
+          description: Decrypted mediation notes (uniform 403 for non-mediators/non-auditors)
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  type: object
+                type: object
+                required: [notes]
+                properties:
+                  notes:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/IHADRNoteItem"
     post:
-      summary: Record IHADR Without Prejudice session note (MEDIATOR only) (R06)
+      summary: Record append-only envelope-encrypted IHADR note (MEDIATOR only) (R06)
       parameters:
         - $ref: "#/components/parameters/ComplaintIdPath"
         - $ref: "#/components/parameters/IdempotencyKey"
@@ -904,7 +1016,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
+                $ref: "#/components/schemas/IHADRNoteItem"
 
   /workbench/complaints/{complaintId}/tiles/{evidenceId}/{page}/{tileX}/{tileY}:
     get:

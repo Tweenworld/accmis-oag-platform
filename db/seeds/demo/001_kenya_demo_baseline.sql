@@ -25,15 +25,17 @@ INSERT INTO staff_officers (
     officer_id, keycloak_sub, staff_number, full_name, role_code, office_region_id,
     active_trauma_cases_count, max_trauma_cap, is_demo
 ) VALUES
-    ('11111111-1111-7111-8111-000000000001', 'sub-clerk-nairobi',      'DEMO-CLK-001', 'Demo Clerk Nairobi',      'CLERK',        'NAIROBI_HQ', 0, 5, TRUE),
-    ('11111111-1111-7111-8111-000000000002', 'sub-counsel-kamau',      'DEMO-SC-014',  'Demo Counsel Nairobi',    'COUNSEL',      'NAIROBI_HQ', 2, 5, TRUE),
-    ('11111111-1111-7111-8111-000000000003', 'sub-counsel-mombasa',    'DEMO-SC-022',  'Demo Counsel Mombasa',    'COUNSEL',      'MOMBASA_REG', 1, 5, TRUE),
-    ('11111111-1111-7111-8111-000000000004', 'sub-prosecutor-wanjiku', 'DEMO-PR-007',  'Demo Prosecutor',         'PROSECUTOR',   'NAIROBI_HQ', 3, 5, TRUE),
-    ('11111111-1111-7111-8111-000000000005', 'sub-mediator-otieno',    'DEMO-MD-003',  'Demo Mediator',           'MEDIATOR',     'NAIROBI_HQ', 2, 5, TRUE),
-    ('11111111-1111-7111-8111-000000000006', 'sub-supervisor-mutua',   'DEMO-SUP-002', 'Demo Supervisor',         'SUPERVISOR',   'NAIROBI_HQ', 1, 5, TRUE),
-    ('11111111-1111-7111-8111-000000000007', 'sub-comm-chair',         'DEMO-COM-001', 'Demo Commissioner',       'COMMISSIONER', 'NAIROBI_HQ', 0, 5, TRUE),
-    ('11111111-1111-7111-8111-000000000008', 'sub-auditor-oag',        'DEMO-AUD-001', 'Demo Auditor',            'AUDITOR',      'NAIROBI_HQ', 0, 5, TRUE)
-ON CONFLICT (officer_id) DO NOTHING;
+    ('11111111-1111-7111-8111-000000000001', '11111111-1111-7111-8111-000000000001', 'DEMO-CLK-001', 'Demo Clerk Nairobi',      'CLERK',        'NAIROBI_HQ', 0, 5, TRUE),
+    ('11111111-1111-7111-8111-000000000002', '11111111-1111-7111-8111-000000000002', 'DEMO-SC-014',  'Demo Counsel Nairobi',    'COUNSEL',      'NAIROBI_HQ', 2, 5, TRUE),
+    ('11111111-1111-7111-8111-000000000003', 'sub-counsel-mombasa',                  'DEMO-SC-022',  'Demo Counsel Mombasa',    'COUNSEL',      'MOMBASA_REG', 1, 5, TRUE),
+    ('11111111-1111-7111-8111-000000000004', 'sub-prosecutor-wanjiku',               'DEMO-PR-007',  'Demo Prosecutor',         'PROSECUTOR',   'NAIROBI_HQ', 3, 5, TRUE),
+    ('11111111-1111-7111-8111-000000000005', '11111111-1111-7111-8111-000000000005', 'DEMO-MD-003',  'Demo Mediator',           'MEDIATOR',     'NAIROBI_HQ', 2, 5, TRUE),
+    ('11111111-1111-7111-8111-000000000006', '11111111-1111-7111-8111-000000000006', 'DEMO-SUP-002', 'Demo Supervisor',         'SUPERVISOR',   'NAIROBI_HQ', 1, 5, TRUE),
+    ('11111111-1111-7111-8111-000000000007', 'sub-comm-chair',                       'DEMO-COM-001', 'Demo Commissioner',       'COMMISSIONER', 'NAIROBI_HQ', 0, 5, TRUE),
+    ('11111111-1111-7111-8111-000000000008', 'sub-auditor-oag',                      'DEMO-AUD-001', 'Demo Auditor',            'AUDITOR',      'NAIROBI_HQ', 0, 5, TRUE)
+ON CONFLICT (officer_id) DO UPDATE
+    SET keycloak_sub = EXCLUDED.keycloak_sub
+    WHERE staff_officers.is_demo = TRUE;
 
 -- =============================================================================
 -- 2. DEMO ADVOCATES (synthetic names/firms; P.105 roll format is still enforced)
@@ -358,6 +360,72 @@ WHERE acc_ref_number = 'ACC/2026/00118'
   AND is_demo
   AND primary_advocate_id = '22222222-2222-7222-8222-000000000001'
   AND s53_notice_served_at IS NULL;
+
+-- =============================================================================
+-- 5c. SLICE 3C: DEMO IHADR_ACTIVE + RESTRICTED_ETHICAL_WALL CASES
+-- =============================================================================
+INSERT INTO help_forms (
+    help_form_id, intake_channel, complainant_id_hash, complainant_pii_enc,
+    narrative_text, narrative_language, county_code, is_demo
+) VALUES
+    (
+        '33333333-3333-7333-8333-000000000101',
+        'PUBLIC_WEB',
+        encode(sha256('DEMO-IHADR-3501'::bytea), 'hex'),
+        '\x00'::bytea,
+        'Demo IHADR active mediation matter (synthetic).',
+        'en',
+        47,
+        TRUE
+    ),
+    (
+        '33333333-3333-7333-8333-000000000102',
+        'PUBLIC_WEB',
+        encode(sha256('DEMO-VIP-WALL-3502'::bytea), 'hex'),
+        '\x00'::bytea,
+        'Demo VIP ethical-wall matter (synthetic).',
+        'en',
+        47,
+        TRUE
+    )
+ON CONFLICT (help_form_id) DO NOTHING;
+
+INSERT INTO complaints (
+    complaint_id, acc_ref_number, help_form_id, primary_advocate_id,
+    assigned_counsel_id, coi_attestation_signed_at, office_region_id, county_code,
+    current_state, security_tier, ethical_wall_panel_subs, incident_date, is_demo
+) VALUES
+    (
+        '33333333-3333-7333-8333-000000000001',
+        'ACC/2026/03501',
+        '33333333-3333-7333-8333-000000000101',
+        '22222222-2222-7222-8222-000000000001',
+        '11111111-1111-7111-8111-000000000002',
+        NOW() - INTERVAL '5 days',
+        'NAIROBI_HQ',
+        47,
+        'IHADR_ACTIVE',
+        'STANDARD',
+        '{}',
+        CURRENT_DATE - INTERVAL '90 days',
+        TRUE
+    ),
+    (
+        '33333333-3333-7333-8333-000000000002',
+        'ACC/2026/03502',
+        '33333333-3333-7333-8333-000000000102',
+        '22222222-2222-7222-8222-000000000007',
+        '11111111-1111-7111-8111-000000000006',
+        NOW() - INTERVAL '5 days',
+        'NAIROBI_HQ',
+        47,
+        'IHADR_ACTIVE',
+        'RESTRICTED_ETHICAL_WALL',
+        ARRAY['11111111-1111-7111-8111-000000000006'],
+        CURRENT_DATE - INTERVAL '90 days',
+        TRUE
+    )
+ON CONFLICT (complaint_id) DO NOTHING;
 
 -- =============================================================================
 -- 6. ALIGN THE REGISTRATION SEQUENCE PAST THE FIXED DEMO NUMBERS

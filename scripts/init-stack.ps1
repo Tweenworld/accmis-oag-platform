@@ -83,7 +83,13 @@ else {
     Write-Host "==> Provisioning demo persona passwords in realm '$demoRealm'..."
     function Invoke-Kcadm {
         param([string[]]$KcArgs)
-        & docker compose -f docker-compose.yml exec -T keycloak /opt/keycloak/bin/kcadm.sh @KcArgs
+        $prevPref = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        try {
+            & docker compose -f docker-compose.yml exec -T keycloak /opt/keycloak/bin/kcadm.sh @KcArgs 2>$null
+        } finally {
+            $ErrorActionPreference = $prevPref
+        }
     }
 
     $kcReady = $false
@@ -97,12 +103,47 @@ else {
         Write-Warning "Keycloak admin endpoint did not become ready; personas not provisioned."
     }
     else {
+        $demoMode = ($env:DEMO_MODE -eq "true") -and ($env:ENV -ne "production")
+        $officerMap = @{
+            "demo-clerk"      = "11111111-1111-7111-8111-000000000001"
+            "demo-counsel"    = "11111111-1111-7111-8111-000000000002"
+            "demo-mediator"   = "11111111-1111-7111-8111-000000000005"
+            "demo-supervisor" = "11111111-1111-7111-8111-000000000006"
+        }
         foreach ($user in @("demo-clerk", "demo-advocate", "demo-counsel", "demo-mediator", "demo-supervisor")) {
             Invoke-Kcadm @("set-password", "-r", $demoRealm, "--username", $user, "--new-password", $demoPersonaPassword) *> $null
             if ($LASTEXITCODE -eq 0) { Write-Host "    $user password set." }
             else { Write-Warning "    $user set-password failed (is the demo realm imported?)." }
+
+            if ($demoMode -and $officerMap.ContainsKey($user)) {
+                $userJson = (Invoke-Kcadm @("get", "users", "-r", $demoRealm, "-q", "username=$user", "--fields", "id", "--format", "json") | Out-String)
+                try {
+                    $parsed = $userJson | ConvertFrom-Json
+                    if ($parsed -and $parsed[0].id) {
+                        $subId = [string]$parsed[0].id
+                        $officerId = $officerMap[$user]
+                        Invoke-Psql "UPDATE staff_officers SET keycloak_sub = :'sub' WHERE officer_id = :'oid'::uuid AND is_demo = TRUE;" @("-v", "sub=$subId", "-v", "oid=$officerId") | Out-Null
+                    }
+                } catch {
+                    Write-Warning "    could not reconcile demo sub for $user"
+                }
+            }
         }
     }
 }
+
+Write-Host "==> Configuring OpenBao Transit engine + ihadr-notes key (dev mode, idempotent)..."
+$openbaoRoot = if ($env:OPENBAO_ROOT_TOKEN) { $env:OPENBAO_ROOT_TOKEN } else { "dev_openbao_sovereign_token" }
+$openbaoIhadrToken = if ($env:OPENBAO_IHADR_TOKEN) { $env:OPENBAO_IHADR_TOKEN } else { "dev_openbao_ihadr_notes_token" }
+& docker compose -f docker-compose.yml exec -T -e "BAO_ADDR=http://127.0.0.1:8200" -e "BAO_TOKEN=$openbaoRoot" openbao sh -c "bao secrets list | grep -q 'transit/' || bao secrets enable transit" | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "OpenBao transit enable failed" }
+& docker compose -f docker-compose.yml exec -T -e "BAO_ADDR=http://127.0.0.1:8200" -e "BAO_TOKEN=$openbaoRoot" openbao bao write -f transit/keys/ihadr-notes type=aes256-gcm96 | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "OpenBao transit key ihadr-notes creation failed" }
+$policyHcl = 'path "transit/encrypt/ihadr-notes" { capabilities = ["update"] } path "transit/decrypt/ihadr-notes" { capabilities = ["update"] }'
+$policyHcl | & docker compose -f docker-compose.yml exec -T -e "BAO_ADDR=http://127.0.0.1:8200" -e "BAO_TOKEN=$openbaoRoot" openbao bao policy write accmis-ihadr-notes - | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "OpenBao policy write failed" }
+& docker compose -f docker-compose.yml exec -T -e "BAO_ADDR=http://127.0.0.1:8200" -e "BAO_TOKEN=$openbaoRoot" openbao sh -c "bao token lookup '$openbaoIhadrToken' >/dev/null 2>&1 || bao token create -id='$openbaoIhadrToken' -policy=accmis-ihadr-notes -no-default-policy -orphan -display-name=core-go-ihadr >/dev/null"
+if ($LASTEXITCODE -ne 0) { throw "OpenBao non-root token creation failed" }
+Write-Host "    OpenBao Transit key ihadr-notes and scoped non-root token ready."
 
 Write-Host "==> Infrastructure bootstrap complete."

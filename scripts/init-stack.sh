@@ -120,7 +120,37 @@ else
         echo "    $user: set-password failed (is the demo realm imported?)." >&2
       fi
     done
+
+    if [ "${DEMO_MODE:-false}" = "true" ] && [ "${ENV:-}" != "production" ]; then
+      reconcile_sub() {
+        local uname="$1" oid="$2"
+        local uid
+        uid="$(kc get users -r "$DEMO_REALM" -q "username=$uname" --fields id --format csv 2>/dev/null | tail -n 1 | tr -d '"' | tr -d '\r')"
+        if [ -n "$uid" ] && [ "$uid" != "id" ]; then
+          printf "%s\n" "UPDATE staff_officers SET keycloak_sub = :'sub' WHERE officer_id = :'oid'::uuid AND is_demo = TRUE;" |
+            pg -v sub="$uid" -v oid="$oid" >/dev/null
+        fi
+      }
+      reconcile_sub demo-clerk      11111111-1111-7111-8111-000000000001
+      reconcile_sub demo-counsel    11111111-1111-7111-8111-000000000002
+      reconcile_sub demo-mediator   11111111-1111-7111-8111-000000000005
+      reconcile_sub demo-supervisor 11111111-1111-7111-8111-000000000006
+    fi
   fi
 fi
+
+echo "==> Configuring OpenBao Transit engine + ihadr-notes key (dev mode, idempotent)..."
+OPENBAO_ROOT_TOKEN="${OPENBAO_ROOT_TOKEN:-dev_openbao_sovereign_token}"
+OPENBAO_IHADR_TOKEN="${OPENBAO_IHADR_TOKEN:-dev_openbao_ihadr_notes_token}"
+$COMPOSE exec -T -e BAO_ADDR=http://127.0.0.1:8200 -e BAO_TOKEN="$OPENBAO_ROOT_TOKEN" openbao \
+  sh -c 'bao secrets list -format=json | grep -q "\"transit/\"" || bao secrets enable transit' >/dev/null
+$COMPOSE exec -T -e BAO_ADDR=http://127.0.0.1:8200 -e BAO_TOKEN="$OPENBAO_ROOT_TOKEN" openbao \
+  bao write -f transit/keys/ihadr-notes type=aes256-gcm96 >/dev/null
+printf '%s\n' 'path "transit/encrypt/ihadr-notes" { capabilities = ["update"] } path "transit/decrypt/ihadr-notes" { capabilities = ["update"] }' | \
+  $COMPOSE exec -T -e BAO_ADDR=http://127.0.0.1:8200 -e BAO_TOKEN="$OPENBAO_ROOT_TOKEN" openbao \
+  bao policy write accmis-ihadr-notes - >/dev/null
+$COMPOSE exec -T -e BAO_ADDR=http://127.0.0.1:8200 -e BAO_TOKEN="$OPENBAO_ROOT_TOKEN" openbao \
+  sh -c "bao token lookup '$OPENBAO_IHADR_TOKEN' >/dev/null 2>&1 || bao token create -id='$OPENBAO_IHADR_TOKEN' -policy=accmis-ihadr-notes -no-default-policy -orphan -display-name=core-go-ihadr >/dev/null"
+echo "    OpenBao Transit key ihadr-notes and scoped non-root token ready."
 
 echo "==> Infrastructure bootstrap complete."

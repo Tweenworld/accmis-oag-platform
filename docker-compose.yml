@@ -253,6 +253,8 @@ services:
       NATS_URL: "nats://nats:4222"
       RUST_VAULT_GRPC_ADDR: "crypto-vault-rust:50051"
       OPA_URL: "http://opa:8181/v1/data/accmis/authz"
+      OPENBAO_ADDR: "http://openbao:8200"
+      OPENBAO_TOKEN: "${OPENBAO_IHADR_TOKEN:-dev_openbao_ihadr_notes_token}"
       TEMPORAL_HOST_PORT: "temporal:7233"
       ENV: "${ENV:-demo}"
       KEYCLOAK_ISSUER_URL: "${KEYCLOAK_ISSUER_URL:-http://keycloak:8080/realms/acc-demo}"
