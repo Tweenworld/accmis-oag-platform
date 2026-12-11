@@ -20,7 +20,7 @@ A **9 min 10 s** screen recording of the local demonstration environment at `htt
 
 A complainant often lives far from Nairobi, knows the lawyer only by a name and a building, and has no safe way to prove what was filed. A paper register loses folders, forgets fourteen-day deadlines when an officer goes on leave, and cannot show in court exactly when a notice was served. A settlement conversation cannot succeed if what is said in mediation can reach the prosecutor, and the Commission must never look like it is holding a complainant's money. An honest advocate should not wait weeks for a certificate, while a faked certificate should be detectable and a published statistic should not identify a complainant.
 
-ACCMIS addresses each of those failures in one system: bilingual remote filing with a crisis guard, fuzzy advocate search without a roll number, a durable fourteen-day clock, provable service, count-by-count replies with protected informants, a closed mediation room, maker-checker decisions, an immutable audit chain, direct party-to-party restitution, verifiable certificates, and small-cell-suppressed public statistics. The plain-language walkthrough is in [docs/how-the-system-works-plain-language.md](docs/how-the-system-works-plain-language.md).
+ACCMIS addresses each of those failures in one system: bilingual remote filing with a crisis guard, fuzzy advocate search without a roll number, a durable fourteen-day clock, provable service, count-by-count replies with protected informants, a closed mediation room, maker-checker decisions, an immutable audit chain, direct party-to-party restitution, verifiable certificates, and small-cell-suppressed public statistics. The plain-language walkthrough is in [docs/how-the-system-works-plain-language.md](docs/how-the-system-works-plain-language.md) (also available as a [PDF](docs/how-the-system-works-plain-language.pdf)).
 
 ---
 
@@ -197,4 +197,13 @@ docker compose exec -T -e PORTAL_URL=http://127.0.0.1:3000 web-portal npm run te
   2. **Live External Agency Integrations**: Live eCitizen, Judiciary e-Filing, LSK/Tribunal webhooks, and carrier USSD/SMS gateways (currently simulated locally).
   3. **Production KMS, WORM & MFA**: Persistent auto-unseal OpenBao/HSM (replacing `server -dev`), Object-Lock S3 storage for 25-year WORM retention (replacing SeaweedFS `3.85`), RFC 3161 TSA (`VAULT_TSA_URL`), and WebAuthn/OTP `acr = "mfa"` enforcement.
 
-See [docs/how-the-system-works.md](docs/how-the-system-works.md) for the full technical architecture and [docs/how-the-system-works-plain-language.md](docs/how-the-system-works-plain-language.md) for the plain-language stakeholder guide.
+---
+
+## Documentation
+
+| Document | Read online | Download |
+| :--- | :--- | :--- |
+| Technical architecture and engineering record (8 pages) | [how-the-system-works.md](docs/how-the-system-works.md) | [PDF](docs/how-the-system-works.pdf) |
+| Plain-language stakeholder guide (10 pages) | [how-the-system-works-plain-language.md](docs/how-the-system-works-plain-language.md) | [PDF](docs/how-the-system-works-plain-language.pdf) |
+
+Both PDFs were generated from the Markdown sources listed beside them, so the two formats carry the same content. For a walk through the running system instead of the written description, start with the [video walkthrough](#video-walkthrough) at the top of this file.
