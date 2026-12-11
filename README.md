@@ -4,6 +4,18 @@ ACCMIS registers complaints against advocates, enforces statutory Section 53 tim
 
 ---
 
+## Video Walkthrough
+
+A **9 min 10 s** screen recording of the local demonstration environment at `http://localhost:3000`, using synthetic data only. The screens it visits are also captured as stills in [Demo Screens](#demo-screens) below.
+
+[![Play the ACCMIS video walkthrough](media/Screenshot%202026-12-11%20122835.png)](media/ACCMIS-Video-Walkthrough.mp4)
+
+<video src="media/ACCMIS-Video-Walkthrough.mp4" poster="media/Screenshot%202026-12-11%20122835.png" controls preload="metadata" width="860"></video>
+
+*Click the still to play, or open [`media/ACCMIS-Video-Walkthrough.mp4`](media/ACCMIS-Video-Walkthrough.mp4) (about 38 MB). GitHub removes embedded players from READMEs, so use one of those two links there. If repository size matters, move the recording to release assets or object storage and update this link.*
+
+---
+
 ## The Problem We Are Solving
 
 A complainant often lives far from Nairobi, knows the lawyer only by a name and a building, and has no safe way to prove what was filed. A paper register loses folders, forgets fourteen-day deadlines when an officer goes on leave, and cannot show in court exactly when a notice was served. A settlement conversation cannot succeed if what is said in mediation can reach the prosecutor, and the Commission must never look like it is holding a complainant's money. An honest advocate should not wait weeks for a certificate, while a faked certificate should be detectable and a published statistic should not identify a complainant.
@@ -71,6 +83,72 @@ cd services/core-go && DEMO_MODE=true ENV=demo go run ./cmd/demoseed
 - **Workstations (`/sign-in`)**: enter `DEMO_LOGIN_PASSPHRASE` and sign in as `demo-clerk` (`/triage`), `demo-advocate` (`/reply`, roll `P.105/90001/26`), `demo-counsel` (`/cases` — `"Restricted"` mediation), `demo-mediator` (`/cases` — creates/decrypts IHADR notes on `ACC/2026/03501`), or `demo-supervisor` (`/cases`).
 
 > **Exposing a live demo URL beyond `localhost`:** Expose only port `3000` with an HTTPS tunnel (e.g., `cloudflared tunnel --url http://127.0.0.1:3000`), add the tunnel origin to `APP_ORIGINS`, and recreate `web-portal`. `demo-login` works over the tunnel; OIDC browser redirects require Keycloak (`8080`) on a public HTTPS URL as well.
+
+---
+
+## Demo Screens
+
+These screenshots come from the running local stack at `http://localhost:3000`. Every person, reference number, amount, and certificate shown is synthetic demonstration data; nothing here is a real complainant or a real advocate. The [video walkthrough](#video-walkthrough) above shows the same environment in motion.
+
+### 1. Public gateway — `/`
+
+![ACCMIS public home page with the Office of the Attorney General · Advocates Complaints Commission header](media/Screenshot%202026-12-11%20122835.png)
+
+The citizen entry point. It carries the **Office of the Attorney General · Advocates Complaints Commission** header and four large actions: **File a complaint**, **Track a complaint**, **Verify a Certificate of Good Standing**, and the **Quarterly scorecard**, plus the free `1199` / `999` urgent-help line and the staff sign-in link.
+
+### 2. Verify a certificate — `/verify`
+
+![Verify a Certificate of Good Standing screen with a certificate serial or QR code field](media/Screenshot%202026-12-11%20122951.png)
+
+The public verifier takes the serial printed on the certificate (placeholder `COGS-2026-00097`) or a scanned QR code. Pressing **Check certificate** calls the public verification endpoint, which returns `valid`, `expired`, `sanctioned`, or `not_found` together with the Ed25519 and ML-DSA signature results.
+
+### 3. Track a complaint — `/track`
+
+![Track a complaint screen asking for a complaint reference and the 10-character tracking code](media/Screenshot%202026-12-11%20123106.png)
+
+A complainant enters the **complaint reference** from their receipt (for example `ACC/2026/00118`) and the **10-character tracking code** (for example `W6FZ-KQ63-79`). The response shows only the current stage, the stage entry time, and the next step — never the case details or the people involved.
+
+### 4. Staff and advocate sign-in — `/sign-in`
+
+![Demonstration sign-in with a shared passphrase field and role cards for clerk, counsel, supervisor, advocate and mediator](media/Screenshot%202026-12-11%20122749.png)
+
+One shared demonstration passphrase and five role cards: **Counter clerk**, **State Counsel**, **Supervisor**, **Advocate**, and **Mediator**. Each card opens the workspace for that role (`/triage`, `/cases`, or `/reply`). The page is explicitly marked `DEMO ONLY` and never accepts or displays a real password.
+
+### 5. Advocate reply — `/reply`
+
+![Advocate reply screen for ACC/2026/00118 showing the Section 53 deadline, redacted narrative and a count-by-count position](media/Screenshot%202026-12-11%20122654.png)
+
+Signed in as `demo-advocate`, the served complaint `ACC/2026/00118` is listed automatically. The screen shows the Section 53 clock (served **8 Dec 2026, 15:28 EAT**; due **22 Dec 2026, 15:28 EAT**), the alleged principal of **KES 150,000.00**, the count-by-count position for `WITHHOLDING_FUNDS`, and the whistleblower-protected narrative reduced to `REDACTED` with an `INF-2026-901` token. Replies are append-only versions.
+
+### 6. Counsel workbench — `/cases`
+
+![Counsel workbench showing a case list, evidence key field, complaint UUID and a restricted case file](media/Screenshot%202026-12-11%20121900.png)
+
+The State Counsel workbench lists assigned cases, accepts the **evidence key** (`seaweed_worm_key` from the seal receipt) and the **complaint UUID**, and opens a **Restricted** case file. Documents are only reachable through that sealed evidence key; there is no raw download path.
+
+### 7. Recording service of a Section 53 notice
+
+![Section 53 service recording form with date, service method, proof reference and a maker-checker approval panel](media/Screenshot%202026-12-11%20122037.png)
+
+Below the case file, counsel records **how and when the Section 53 notice was served**: date and time in EAT, service method, proof reference, and a confirmation checkbox. The maker-checker panel explains that approval needs a second security step and that the current `COUNSEL` token will be refused by the server.
+
+### 8. Supervisor approval (maker-checker)
+
+![Supervisor approval panel with Approve, Return without approval, and review notes](media/Screenshot%202026-12-11%20122100.png)
+
+The decision cannot be closed or referred unilaterally. A supervisor either **Approves** or **Returns without approval**, with review notes. The server enforces the same rule, so a hidden or replayed button cannot bypass it.
+
+### 9. Mediator — the "Without Prejudice" mediation room
+
+![Mediator workbench with an Enter Without Prejudice room button](media/Screenshot%202026-12-11%20122334.png)
+
+Signed in as `demo-mediator`, the workbench shows a **Signed in as: Demo Mediator** badge and an **Enter Without Prejudice room** action. Mediation notes are sealed behind database row-level security and per-note envelope encryption; only `MEDIATOR` (write) and `AUDITOR` (read) roles can reach them.
+
+### 10. Mediator sees the same file, without counsel powers
+
+![Mediator view showing that Section 53 service is restricted to counsel and that maker-checker approval is refused for a mediator token](media/Screenshot%202026-12-11%20122409.png)
+
+The same case opened by a mediator shows the correct refusal text: **only State Counsel or a Supervisor may record Section 53 service**, and the maker-checker block reports that the `MEDIATOR` token cannot approve. This is role isolation shown from the user's side, matching the database policy behind it.
 
 ---
 
