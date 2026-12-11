@@ -14,7 +14,7 @@ macro_rules! re {
 
 re!(OPAQUE_ID, r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$");
 re!(CASE_REF, r"^[A-Za-z0-9][A-Za-z0-9/._-]{0,63}$");
-re!(COGS_SERIAL, r"^COGS-\d{4}-\d{5}$");
+re!(COGS_SERIAL, r"^COGS-(?:\d{4}-\d{5}|DEMO-[A-Z0-9-]+)$");
 re!(P105, r"^P\.105/\d{4,6}/\d{2}$");
 re!(INF_TOKEN, r"^INF-\d{4}-\d{3}$");
 re!(BATES_PREFIX, r"^[A-Z0-9][A-Z0-9-]{0,31}$");
@@ -77,6 +77,12 @@ mod tests {
         assert!(opaque_id("0193e6d2-7c1a-7b4e-9a51-1f2e3d4c5b6a", "x").is_ok());
         assert!(case_ref("ACC/2026/00417", "x").is_ok());
         assert!(cogs_serial("COGS-2026-00097").is_ok());
+        assert!(cogs_serial("COGS-DEMO-VALID-001").is_ok());
+        assert!(cogs_serial("COGS-DEMO-UNSIGNED-001").is_ok());
+        assert!(cogs_serial("COGS-2026-1234").is_err());
+        assert!(cogs_serial("COGS-DEMO-").is_err());
+        assert!(cogs_serial("COGS-DEMO-bad").is_err());
+        assert!(cogs_serial("COGS-OTHER-001").is_err());
         assert!(p105("P.105/14820/19").is_ok());
         assert!(inf_token("INF-2026-042").is_ok());
         assert!(bates_prefix("OAG-ACC-SUBP-2026").is_ok());

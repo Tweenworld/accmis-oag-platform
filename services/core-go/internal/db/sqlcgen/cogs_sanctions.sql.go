@@ -19,7 +19,7 @@ SET status = 'APPROVED',
     signed_pdf_worm_key = $2,
     qr_cbor_signature_hex = $3
 WHERE cogs_id = $1
-RETURNING cogs_id, advocate_id, certificate_serial, ecitizen_payment_ref, application_fee_kes, ifmis_reconciled_at, status, denial_reason_code, decided_by_counsel_id, signed_pdf_worm_key, qr_cbor_signature_hex, issued_at, expires_at, created_at
+RETURNING cogs_id, advocate_id, certificate_serial, ecitizen_payment_ref, application_fee_kes, ifmis_reconciled_at, status, denial_reason_code, decided_by_counsel_id, signed_pdf_worm_key, qr_cbor_signature_hex, issued_at, expires_at, created_at, is_demo, qr_cbor_base45_token
 `
 
 type ApproveCoGSRequestParams struct {
@@ -46,6 +46,8 @@ func (q *Queries) ApproveCoGSRequest(ctx context.Context, arg ApproveCoGSRequest
 		&i.IssuedAt,
 		&i.ExpiresAt,
 		&i.CreatedAt,
+		&i.IsDemo,
+		&i.QrCborBase45Token,
 	)
 	return i, err
 }
@@ -54,7 +56,7 @@ const claimUnsignedCoGS = `-- name: ClaimUnsignedCoGS :one
 UPDATE cogs_requests SET status = 'APPROVED'
 WHERE cogs_id = $1 AND advocate_id = $2 AND status = 'APPROVED'
   AND signed_pdf_worm_key IS NULL AND qr_cbor_signature_hex IS NULL
-RETURNING cogs_id, advocate_id, certificate_serial, ecitizen_payment_ref, application_fee_kes, ifmis_reconciled_at, status, denial_reason_code, decided_by_counsel_id, signed_pdf_worm_key, qr_cbor_signature_hex, issued_at, expires_at, created_at
+RETURNING cogs_id, advocate_id, certificate_serial, ecitizen_payment_ref, application_fee_kes, ifmis_reconciled_at, status, denial_reason_code, decided_by_counsel_id, signed_pdf_worm_key, qr_cbor_signature_hex, issued_at, expires_at, created_at, is_demo, qr_cbor_base45_token
 `
 
 type ClaimUnsignedCoGSParams struct {
@@ -80,6 +82,8 @@ func (q *Queries) ClaimUnsignedCoGS(ctx context.Context, arg ClaimUnsignedCoGSPa
 		&i.IssuedAt,
 		&i.ExpiresAt,
 		&i.CreatedAt,
+		&i.IsDemo,
+		&i.QrCborBase45Token,
 	)
 	return i, err
 }
@@ -137,7 +141,7 @@ func (q *Queries) GetAdvocateCoGSClearanceFacts(ctx context.Context, advocateID 
 }
 
 const getCoGSRequestByID = `-- name: GetCoGSRequestByID :one
-SELECT cogs_id, advocate_id, certificate_serial, ecitizen_payment_ref, application_fee_kes, ifmis_reconciled_at, status, denial_reason_code, decided_by_counsel_id, signed_pdf_worm_key, qr_cbor_signature_hex, issued_at, expires_at, created_at FROM cogs_requests WHERE cogs_id = $1
+SELECT cogs_id, advocate_id, certificate_serial, ecitizen_payment_ref, application_fee_kes, ifmis_reconciled_at, status, denial_reason_code, decided_by_counsel_id, signed_pdf_worm_key, qr_cbor_signature_hex, issued_at, expires_at, created_at, is_demo, qr_cbor_base45_token FROM cogs_requests WHERE cogs_id = $1
 `
 
 func (q *Queries) GetCoGSRequestByID(ctx context.Context, cogsID uuid.UUID) (CogsRequest, error) {
@@ -158,6 +162,8 @@ func (q *Queries) GetCoGSRequestByID(ctx context.Context, cogsID uuid.UUID) (Cog
 		&i.IssuedAt,
 		&i.ExpiresAt,
 		&i.CreatedAt,
+		&i.IsDemo,
+		&i.QrCborBase45Token,
 	)
 	return i, err
 }
@@ -177,7 +183,7 @@ INSERT INTO cogs_requests (
         'COGS-' || EXTRACT(YEAR FROM NOW())::TEXT || '-' || LPAD(NEXTVAL('cogs_certificate_serial_seq')::TEXT, 5, '0') END,
     $3, $2, $4, $5, $6
 )
-RETURNING cogs_id, advocate_id, certificate_serial, ecitizen_payment_ref, application_fee_kes, ifmis_reconciled_at, status, denial_reason_code, decided_by_counsel_id, signed_pdf_worm_key, qr_cbor_signature_hex, issued_at, expires_at, created_at
+RETURNING cogs_id, advocate_id, certificate_serial, ecitizen_payment_ref, application_fee_kes, ifmis_reconciled_at, status, denial_reason_code, decided_by_counsel_id, signed_pdf_worm_key, qr_cbor_signature_hex, issued_at, expires_at, created_at, is_demo, qr_cbor_base45_token
 `
 
 type InsertCoGSRequestParams struct {
@@ -214,6 +220,8 @@ func (q *Queries) InsertCoGSRequest(ctx context.Context, arg InsertCoGSRequestPa
 		&i.IssuedAt,
 		&i.ExpiresAt,
 		&i.CreatedAt,
+		&i.IsDemo,
+		&i.QrCborBase45Token,
 	)
 	return i, err
 }

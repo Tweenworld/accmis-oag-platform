@@ -13,6 +13,9 @@ import (
 	"time"
 
 	"accmis-oag-platform/core-go/internal/acl"
+	"accmis-oag-platform/core-go/internal/config"
+	"accmis-oag-platform/core-go/internal/db/sqlcgen"
+	"accmis-oag-platform/core-go/internal/outbox"
 	"accmis-oag-platform/core-go/internal/vaultconn"
 	"accmis-oag-platform/core-go/internal/vaultpb"
 	"accmis-oag-platform/core-go/internal/workflows"
@@ -73,6 +76,15 @@ func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	if err := config.EnforceDemoGuards(os.Getenv("ENV"), os.Getenv); err != nil {
+		logger.Error("startup guard failed", "err", err)
+		os.Exit(1)
+	}
+	if err := config.EnforceSecretGuards(os.Getenv("ENV"), os.Getenv); err != nil {
+		logger.Error("startup secret guard failed", "err", err)
+		os.Exit(1)
+	}
 
 	dbURL := os.Getenv("DATABASE_URL")
 	if dbURL == "" {
@@ -207,6 +219,10 @@ func main() {
 		logger.Error("start temporal worker", "err", err)
 		os.Exit(1)
 	}
+
+	// Starts each committed complaint's Section 53 clock (deterministic id s53-<complaint_id>).
+	relay := &outbox.Relay{Pool: pool, Store: sqlcgen.New(pool), Starter: outbox.TemporalStarter{Client: temporalClient}, Logger: logger}
+	go relay.Run(ctx, 2*time.Second)
 	logger.Info("accmis-core-go-worker running", "queue", workflows.TaskQueueStatutoryHighPriority)
 
 	<-ctx.Done()

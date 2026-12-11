@@ -17,9 +17,19 @@ INSERT INTO help_forms (
     narrative_text,
     narrative_language,
     narrative_embedding,
-    citizen_readback_confirmed_at
+    citizen_readback_confirmed_at,
+    complainant_pepper_key_version,
+    is_demo,
+    submitted_by_sub,
+    captured_at,
+    captured_by_claimed
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15
+    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
+    sqlc.arg(complainant_pepper_key_version)::smallint,
+    sqlc.arg(is_demo)::boolean,
+    sqlc.narg(submitted_by_sub)::varchar,
+    sqlc.narg(captured_at)::timestamptz,
+    sqlc.narg(captured_by_claimed)::varchar
 )
 RETURNING *;
 
@@ -124,9 +134,29 @@ INSERT INTO complaints (
     is_high_distress_case,
     parallel_police_ob,
     parallel_civil_suit,
-    legacy_qr_barcode
+    legacy_qr_barcode,
+    is_demo,
+    tracking_key_version
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17
+    sqlc.arg(acc_ref_number),
+    sqlc.arg(help_form_id),
+    sqlc.arg(primary_advocate_id),
+    sqlc.arg(assigned_counsel_id),
+    sqlc.arg(office_region_id),
+    sqlc.arg(county_code),
+    sqlc.arg(current_state),
+    sqlc.arg(security_tier),
+    sqlc.arg(ethical_wall_panel_subs),
+    COALESCE(sqlc.narg(incident_date)::date, CURRENT_DATE),
+    sqlc.arg(incident_age_years),
+    sqlc.arg(fraud_concealment_pleaded),
+    sqlc.arg(is_limitation_flagged),
+    sqlc.arg(is_high_distress_case),
+    sqlc.narg(parallel_police_ob),
+    sqlc.narg(parallel_civil_suit),
+    sqlc.narg(legacy_qr_barcode),
+    sqlc.arg(is_demo)::boolean,
+    sqlc.arg(tracking_key_version)::smallint
 )
 RETURNING *;
 
@@ -143,9 +173,11 @@ INSERT INTO complaint_allegations (
     claimed_currency,
     claimed_amount,
     ai_suggested_code,
-    ai_confidence_score
+    ai_confidence_score,
+    is_demo
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, $7
+    $1, $2, $3, $4, $5, $6, $7,
+    sqlc.arg(is_demo)::boolean
 )
 RETURNING *;
 
@@ -234,7 +266,27 @@ WHERE complaint_id = $1
 ORDER BY session_date DESC;
 
 -- name: GetQuarterlyAccScorecard :one
-SELECT * FROM mv_quarterly_acc_scorecard
+-- Explicit columns: avg_citizen_csat_score is NULL until the first CSAT reply and is
+-- not part of the published 16-field scorecard, so it is not selected here.
+SELECT
+    computed_at,
+    active_running_files,
+    walkin_counter_logs,
+    total_registered_complaints,
+    cogs_requests_received,
+    cogs_approved_count,
+    cogs_denied_count,
+    ihadr_referred_count,
+    ihadr_settled_count,
+    ihadr_escalated_count,
+    total_recovered_kes,
+    dt_filings_count,
+    dt_total_dispositions,
+    active_suspensions_count,
+    active_strikeoffs_count,
+    outreach_events_count,
+    outreach_students_reached
+FROM mv_quarterly_acc_scorecard
 WHERE singleton_id = 1;
 
 -- name: ListSoppecCategoryBreakdown :many

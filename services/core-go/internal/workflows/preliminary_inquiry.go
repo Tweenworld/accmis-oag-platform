@@ -13,10 +13,16 @@ const (
 	TaskQueueStatutoryHighPriority = "ACCMIS_STATUTORY_HIGH_PRIORITY"
 
 	SignalAdvocateResponse    = "ADVOCATE_RESPONSE_SIGNAL"
+	SignalServiceRecorded     = "S53_SERVICE_RECORDED"
 	SignalMakerRecommendation = "MAKER_RECOMMENDATION_SIGNAL"
 	SignalSupervisorApproval  = "SUPERVISOR_APPROVAL_SIGNAL"
 	QueryInquiryStatus        = "QUERY_INQUIRY_STATUS"
 )
+
+type ServiceRecordedSignal struct {
+	ServedAt     time.Time `json:"served_at"`
+	ResponseDays int       `json:"response_days"`
+}
 
 type PreliminaryInquiryInput struct {
 	ComplaintID       string `json:"complaint_id"`
@@ -95,40 +101,73 @@ func PreliminaryInquiryWorkflow(ctx workflow.Context, in PreliminaryInquiryInput
 
 	var activities *StatutoryActivities
 	var serviceTime time.Time
+	serviceChan := workflow.GetSignalChannel(ctx, SignalServiceRecorded)
 	if err := workflow.ExecuteActivity(actCtx, activities.DispatchMultiChannelS53Notice, in.ComplaintID).Get(ctx, &serviceTime); err != nil {
-		return "", fmt.Errorf("dispatch s53 notice: %w", err)
+		logger.Warn("s53 notice dispatch did not confirm service; awaiting recorded service signal", "err", err)
+		serviceTime = time.Time{}
 	}
 
-	// M5: Set deadline from successful service time, not workflow initialization
+	// M5: Set deadline from confirmed service time (dispatch or record-service), never workflow init.
+	if serviceTime.IsZero() {
+		var sig ServiceRecordedSignal
+		serviceChan.Receive(ctx, &sig)
+		serviceTime = sig.ServedAt
+		if sig.ResponseDays > 0 {
+			windowDays = sig.ResponseDays
+		}
+	}
 	if serviceTime.IsZero() {
 		return "", fmt.Errorf("notice has no confirmed service time")
 	}
 	state.DeadlineUTC = serviceTime.Add(time.Duration(windowDays) * 24 * time.Hour)
 
 	state.Phase = "AWAITING_ADVOCATE_S53_REPLY"
-	timerCtx, cancelTimer := workflow.WithCancel(ctx)
-	waitDur := state.DeadlineUTC.Sub(workflow.Now(ctx))
-	if waitDur < 0 {
-		waitDur = 0
-	}
-	deadlineTimer := workflow.NewTimer(timerCtx, waitDur)
 	replyChan := workflow.GetSignalChannel(ctx, SignalAdvocateResponse)
-
-	selector := workflow.NewSelector(ctx)
-	selector.AddReceive(replyChan, func(c workflow.ReceiveChannel, _ bool) {
-		var sig AdvocateResponseSignal
-		c.Receive(ctx, &sig)
-		state.AdvocateResponded = true
-		cancelTimer()
-	})
-	selector.AddFuture(deadlineTimer, func(_ workflow.Future) {
-		// Drain any concurrent signal that arrived in the exact same workflow task
-		var sig AdvocateResponseSignal
-		if replyChan.ReceiveAsync(&sig) {
-			state.AdvocateResponded = true
+	for !state.AdvocateResponded {
+		timerCtx, cancelTimer := workflow.WithCancel(ctx)
+		waitDur := state.DeadlineUTC.Sub(workflow.Now(ctx))
+		if waitDur < 0 {
+			waitDur = 0
 		}
-	})
-	selector.Select(ctx)
+		deadlineTimer := workflow.NewTimer(timerCtx, waitDur)
+		timerFired := false
+		serviceUpdated := false
+
+		selector := workflow.NewSelector(ctx)
+		selector.AddReceive(replyChan, func(c workflow.ReceiveChannel, _ bool) {
+			var sig AdvocateResponseSignal
+			c.Receive(ctx, &sig)
+			state.AdvocateResponded = true
+			cancelTimer()
+		})
+		selector.AddReceive(serviceChan, func(c workflow.ReceiveChannel, _ bool) {
+			var sig ServiceRecordedSignal
+			c.Receive(ctx, &sig)
+			if !sig.ServedAt.IsZero() {
+				days := windowDays
+				if sig.ResponseDays > 0 {
+					days = sig.ResponseDays
+				}
+				state.DeadlineUTC = sig.ServedAt.Add(time.Duration(days) * 24 * time.Hour)
+			}
+			serviceUpdated = true
+			cancelTimer()
+		})
+		selector.AddFuture(deadlineTimer, func(_ workflow.Future) {
+			var sig AdvocateResponseSignal
+			if replyChan.ReceiveAsync(&sig) {
+				state.AdvocateResponded = true
+			}
+			timerFired = true
+		})
+		selector.Select(ctx)
+		if serviceUpdated {
+			continue
+		}
+		if timerFired {
+			break
+		}
+	}
 
 	if !state.AdvocateResponded {
 		logger.Info("14-day s.53 window expired; appending NO_ACC_RESPONSE contempt count", "acc_ref", in.AccRefNumber)

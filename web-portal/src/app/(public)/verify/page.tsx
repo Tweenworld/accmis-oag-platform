@@ -2,7 +2,13 @@
 
 import { use, useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import dynamic from "next/dynamic";
-import { api, callApi, cogsVerificationSchema, type CoGSVerification } from "../../../lib/api-client";
+import {
+  api,
+  callApi,
+  cogsVerificationSchema,
+  type CoGSVerdict,
+  type CoGSVerification,
+} from "../../../lib/api-client";
 import { formatEat, isShengFallback, translate, type StringKey } from "../../../lib/i18n";
 import { useLanguageChoice } from "../../../lib/language-preference";
 import { StatusBadge, type StatusState } from "../../../components/StatusBadge";
@@ -10,82 +16,68 @@ import { StatusBadge, type StatusState } from "../../../components/StatusBadge";
 // Browser-only and only needed after a check: keep it out of the initial bundle.
 const QRCodeSVG = dynamic(() => import("qrcode.react").then((module) => module.QRCodeSVG), { ssr: false });
 
-type Verdict = "valid" | "expired" | "sanctioned" | "invalid" | "notFound" | "unknown";
-
 interface Outcome {
-  verdict: Verdict;
+  verdict: CoGSVerdict;
   data: CoGSVerification | null;
-  /** Server time from the HTTP Date header, or null (then the time of check is shown as unavailable). */
-  serverNow: Date | null;
-  checkedAt: Date;
-  inconsistent: boolean;
 }
 
-const BADGE: Record<Verdict, { state: StatusState; label: StringKey }> = {
+/** The server decides the verdict (public_verify.go); the page only maps it to a badge. */
+const BADGE: Record<CoGSVerdict, { state: StatusState; label: StringKey }> = {
   valid: { state: "valid", label: "verify.state.validDefault" },
   expired: { state: "expired", label: "verify.state.expired" },
   sanctioned: { state: "sanctioned", label: "verify.state.sanctioned" },
-  invalid: { state: "invalid", label: "verify.state.invalid" },
-  notFound: { state: "notFound", label: "verify.state.notFound" },
-  unknown: { state: "unknown", label: "verify.state.unknown" },
+  not_valid: { state: "invalid", label: "verify.state.invalid" },
+  not_found: { state: "notFound", label: "verify.state.notFound" },
+  unavailable: { state: "unknown", label: "verify.state.unknown" },
 };
 
-const SANCTIONED_LSK_STATUSES = new Set(["SUSPENDED", "STRUCK_OFF"]);
+const SIGNATURE_LABEL: Record<CoGSVerification["ed25519"], StringKey> = {
+  verified: "verify.sig.verified",
+  failed: "verify.sig.failed",
+  unknown: "verify.sig.unknown",
+  not_checked: "verify.sig.not_checked",
+};
 
-/** Decides the verdict from the server's fields only; time comparisons use the server clock. */
-function classify(data: CoGSVerification, now: Date): { verdict: Verdict; inconsistent: boolean } {
-  const expires = new Date(data.expires_at_utc);
-  const pastExpiry = !Number.isNaN(expires.getTime()) && expires.getTime() <= now.getTime();
-  if (data.valid) {
-    // A "valid" answer for an expired certificate is contradictory: never show it as valid.
-    return pastExpiry ? { verdict: "unknown", inconsistent: true } : { verdict: "valid", inconsistent: false };
-  }
-  if ((data.active_sanction_dtc ?? "") !== "" || SANCTIONED_LSK_STATUSES.has(data.lsk_practising_status)) {
-    return { verdict: "sanctioned", inconsistent: false };
-  }
-  if (pastExpiry) return { verdict: "expired", inconsistent: false };
-  return { verdict: "invalid", inconsistent: false };
-}
+/** Signature states reuse the portal's single status vocabulary (icon + label + colour). */
+const SIGNATURE_BADGE: Record<CoGSVerification["ed25519"], StatusState> = {
+  verified: "valid",
+  failed: "invalid",
+  unknown: "unknown",
+  not_checked: "notChecked",
+};
 
-/** Runs one verification request and classifies it. No React state is touched here. */
+const SERIAL_PATTERN = /^COGS-(?:\d{4}-\d{5}|DEMO-[A-Z0-9-]+)$/i;
+
+/** Runs one verification request. Any failure to get a verdict is "could not check", never "not valid". */
 async function fetchOutcome(value: string, signal: AbortSignal): Promise<Outcome | null> {
+  const query = SERIAL_PATTERN.test(value) ? { serial: value.toUpperCase() } : { token: value };
   let result;
   try {
     result = await callApi(
-      () => api.GET("/api/v1/public/verify-cogs/{token}", { params: { path: { token: value } }, signal }),
+      () => api.GET("/api/v1/public/cogs/verify", { params: { query }, signal }),
       cogsVerificationSchema,
     );
   } catch {
     return null; // aborted by a newer check or by unmount
   }
-  const checkedAt = new Date();
-  if (result.ok) {
-    const dateHeader = result.response.headers.get("date");
-    const parsed = dateHeader === null ? null : new Date(dateHeader);
-    const serverNow = parsed !== null && !Number.isNaN(parsed.getTime()) ? parsed : null;
-    const { verdict, inconsistent } = classify(result.data, serverNow ?? checkedAt);
-    return { verdict, data: result.data, serverNow, checkedAt, inconsistent };
-  }
-  // "Not found" only when the API itself answered 404 with problem+json. A plain 404 means the
-  // route is not served (core-go does not implement it yet): that is "could not check".
-  const failure = result.failure;
-  const notFound = failure.kind === "http" && failure.status === 404 && failure.isProblemJson;
-  return { verdict: notFound ? "notFound" : "unknown", data: null, serverNow: null, checkedAt, inconsistent: false };
+  if (result.ok) return { verdict: result.data.verdict, data: result.data };
+  return { verdict: "unavailable", data: null };
 }
 
 type SearchParams = Promise<Record<string, string | string[] | undefined>>;
 
 export default function VerifyCertificatePage({ searchParams }: { searchParams: SearchParams }) {
-  // A QR code printed on a certificate opens /verify?token=...
+  // A QR code printed on a certificate opens /verify?token=...; a typed serial uses ?serial=...
   const params = use(searchParams);
-  const initialToken = typeof params.token === "string" ? params.token.trim() : "";
+  const fromUrl =
+    typeof params.token === "string" ? params.token.trim() : typeof params.serial === "string" ? params.serial.trim() : "";
   const lang = useLanguageChoice();
   const t = (key: StringKey, vars?: Record<string, string | number>) => translate(lang, key, vars);
   const ids = useId();
-  const [token, setToken] = useState(initialToken);
+  const [value, setValue] = useState(fromUrl);
   const [fieldError, setFieldError] = useState(false);
-  // Starts true when opened from a QR link, because the check begins on mount.
-  const [checking, setChecking] = useState(initialToken !== "");
+  // Starts true when opened from a link, because the check begins on mount.
+  const [checking, setChecking] = useState(fromUrl !== "");
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const resultRef = useRef<HTMLHeadingElement>(null);
@@ -93,11 +85,11 @@ export default function VerifyCertificatePage({ searchParams }: { searchParams: 
   const abortRef = useRef<AbortController | null>(null);
 
   /** Starts a check, superseding any in-flight one. Resolves to null when aborted. */
-  const startCheck = (value: string): Promise<Outcome | null> => {
+  const startCheck = (input: string): Promise<Outcome | null> => {
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
-    return fetchOutcome(value, controller.signal);
+    return fetchOutcome(input, controller.signal);
   };
 
   /** Applies a settled check (always from a promise callback, never synchronously in an effect). */
@@ -108,45 +100,45 @@ export default function VerifyCertificatePage({ searchParams }: { searchParams: 
     window.requestAnimationFrame(() => resultRef.current?.focus());
   }, []);
 
-  // Opened from a certificate's QR link: check straight away. Otherwise focus the page heading.
+  // Opened from a certificate link: check straight away. Otherwise focus the page heading.
   useEffect(() => {
-    if (initialToken === "") {
+    if (fromUrl === "") {
       headingRef.current?.focus();
       return undefined;
     }
     const controller = new AbortController();
     abortRef.current = controller;
-    void fetchOutcome(initialToken, controller.signal).then(applyOutcome);
+    void fetchOutcome(fromUrl, controller.signal).then(applyOutcome);
     return () => controller.abort();
-  }, [applyOutcome, initialToken]);
+  }, [applyOutcome, fromUrl]);
+
+  const linkQuery = (input: string) =>
+    SERIAL_PATTERN.test(input) ? `serial=${encodeURIComponent(input.toUpperCase())}` : `token=${encodeURIComponent(input)}`;
 
   const onSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const value = token.trim();
-    setFieldError(value === "");
-    if (value === "") {
+    const trimmed = value.trim();
+    setFieldError(trimmed === "");
+    if (trimmed === "") {
       inputRef.current?.focus();
       return;
     }
-    window.history.replaceState(null, "", `?token=${encodeURIComponent(value)}`);
+    window.history.replaceState(null, "", `?${linkQuery(trimmed)}`);
     setChecking(true);
-    void startCheck(value).then(applyOutcome);
+    void startCheck(trimmed).then(applyOutcome);
   };
 
   const retry = () => {
     setChecking(true);
-    void startCheck(token.trim()).then(applyOutcome);
+    void startCheck(value.trim()).then(applyOutcome);
   };
 
   const data = outcome?.data ?? null;
   const badge = outcome === null ? null : BADGE[outcome.verdict];
-  const checkedLabel =
-    outcome === null
-      ? ""
-      : outcome.serverNow !== null
-        ? t("verify.checkedAt", { time: formatEat(outcome.serverNow) ?? "" })
-        : t("verify.checkedAtUnavailable");
-  const shareUrl = typeof window === "undefined" ? "" : `${window.location.origin}/verify?token=${encodeURIComponent(token.trim())}`;
+  const checkedTime = data === null ? null : formatEat(data.checked_at);
+  const checkedLabel = checkedTime === null ? t("verify.checkedAtUnavailable") : t("verify.checkedAt", { time: checkedTime });
+  const showDetails = data !== null && data.verdict !== "not_found" && data.verdict !== "unavailable";
+  const shareUrl = typeof window === "undefined" ? "" : `${window.location.origin}/verify?${linkQuery(value.trim())}`;
 
   return (
     <div className="mx-auto max-w-3xl space-y-6">
@@ -158,53 +150,69 @@ export default function VerifyCertificatePage({ searchParams }: { searchParams: 
         {lang === "sheng" && isShengFallback("verify.title") && <p className="text-base text-ink-2">{t("lang.shengFallback")}</p>}
       </header>
 
-      {/* Result first: badge, name, roll number, serial, expiry, check time and signature note. */}
+      {/* Result first: badge, name, roll number, serial, expiry, check time and signatures. */}
       {outcome !== null && badge !== null && (
         <article aria-labelledby={`${ids}-result`} className="space-y-4 rounded-xl border-2 border-strong bg-surface p-6">
           <h2 id={`${ids}-result`} ref={resultRef} tabIndex={-1} data-focus-heading className="sr-only">
             {t(badge.label)}
           </h2>
+          {data?.is_demo === true && (
+            <p className="rounded-lg border-2 border-strong bg-elevated p-3 text-base font-bold">{t("verify.demoBanner")}</p>
+          )}
           <StatusBadge state={badge.state} label={t(badge.label)} size="lg" />
-          {data !== null && (
+          {showDetails && (
             <dl className="grid gap-3 sm:grid-cols-2">
               <div className="sm:col-span-2">
                 <dt className="text-base text-ink-2">{t("verify.name")}</dt>
-                <dd className="text-2xl font-bold">{data.advocate_full_name ?? t("common.notProvided")}</dd>
+                <dd className="text-2xl font-bold">{data.advocate_name ?? t("common.notProvided")}</dd>
               </div>
               <div>
                 <dt className="text-base text-ink-2">{t("verify.roll")}</dt>
-                <dd className="font-mono text-lg font-semibold">{data.p105_roll_number}</dd>
+                <dd className="font-mono text-lg font-semibold">{data.roll_number ?? t("common.notProvided")}</dd>
               </div>
               <div>
                 <dt className="text-base text-ink-2">{t("verify.serial")}</dt>
-                <dd className="font-mono text-lg font-semibold">{data.certificate_serial}</dd>
+                <dd className="font-mono text-lg font-semibold">{data.serial ?? t("common.notProvided")}</dd>
               </div>
-              <div>
-                <dt className="text-base text-ink-2">{t("verify.expires")}</dt>
-                <dd className="text-lg font-semibold">{formatEat(data.expires_at_utc, false) ?? data.expires_at_utc}</dd>
-              </div>
-              <div>
-                <dt className="text-base text-ink-2">{t("verify.issued")}</dt>
-                <dd className="text-lg">{formatEat(data.issued_at_utc, false) ?? data.issued_at_utc}</dd>
-              </div>
-              <div>
-                <dt className="text-base text-ink-2">{t("verify.lskStatus")}</dt>
-                <dd className="text-lg">{data.lsk_practising_status}</dd>
-              </div>
-              {(data.active_sanction_dtc ?? "") !== "" && (
+              {data.expires_at !== undefined && (
                 <div>
-                  <dt className="text-base text-ink-2">{t("verify.sanction")}</dt>
-                  <dd className="font-mono text-lg">{data.active_sanction_dtc}</dd>
+                  <dt className="text-base text-ink-2">{t("verify.expires")}</dt>
+                  <dd className="text-lg font-semibold">{formatEat(data.expires_at, false) ?? data.expires_at}</dd>
                 </div>
               )}
+              <div className="sm:col-span-2">
+                <dt className="text-base text-ink-2">{t("verify.serverStatus")}</dt>
+                <dd className="text-lg">{data.status_text}</dd>
+              </div>
             </dl>
           )}
-          {outcome.inconsistent && <p className="text-base font-semibold">{t("verify.inconsistent")}</p>}
-          {outcome.verdict === "unknown" && !outcome.inconsistent && <p className="text-base font-semibold">{t("verify.unknownExplain")}</p>}
-          {outcome.verdict === "notFound" && <p className="text-base font-semibold">{t("verify.notFoundExplain")}</p>}
-          <p className="text-base">{checkedLabel}</p>
-          {data !== null && <p className="text-base text-ink-2">{t("verify.signatureNote")}</p>}
-          {outcome.verdict === "unknown" && (
+          {outcome.verdict === "unavailable" && <p className="text-base font-semibold">{t("verify.unknownExplain")}</p>}
+          {outcome.verdict === "not_found" && <p className="text-base font-semibold">{t("verify.notFoundExplain")}</p>}
+          {data !== null && <p className="text-base">{checkedLabel}</p>}
+          {showDetails && (
+            <section aria-labelledby={`${ids}-sig`} className="space-y-1">
+              <h3 id={`${ids}-sig`} className="text-base font-semibold">
+                {t("verify.sig.title")}
+              </h3>
+              <ul className="space-y-2 text-base">
+                <li className="flex flex-wrap items-center gap-2">
+                  <span>{t("verify.sig.ed25519")}</span>
+                  <StatusBadge
+                    state={SIGNATURE_BADGE[data.ed25519]}
+                    label={t(SIGNATURE_LABEL[data.ed25519])}
+                  />
+                </li>
+                <li className="flex flex-wrap items-center gap-2">
+                  <span>{t("verify.sig.mldsa65")}</span>
+                  <StatusBadge
+                    state={SIGNATURE_BADGE[data.mldsa65]}
+                    label={t(SIGNATURE_LABEL[data.mldsa65])}
+                  />
+                </li>
+              </ul>
+            </section>
+          )}
+          {outcome.verdict === "unavailable" && data?.retryable !== false && (
             <button
               type="button"
               onClick={retry}
@@ -214,7 +222,7 @@ export default function VerifyCertificatePage({ searchParams }: { searchParams: 
               {t("common.retry")}
             </button>
           )}
-          {data !== null && shareUrl !== "" && (
+          {showDetails && shareUrl !== "" && (
             <details className="rounded-lg border border-hairline p-3">
               <summary className="min-h-12 cursor-pointer content-center text-base font-semibold">{t("verify.shareTitle")}</summary>
               <div className="mt-3 inline-block rounded-lg bg-white p-3">
@@ -232,8 +240,8 @@ export default function VerifyCertificatePage({ searchParams }: { searchParams: 
         <input
           id={`${ids}-token`}
           ref={inputRef}
-          value={token}
-          onChange={(event) => setToken(event.target.value)}
+          value={value}
+          onChange={(event) => setValue(event.target.value)}
           autoComplete="off"
           spellCheck={false}
           aria-invalid={fieldError}

@@ -114,27 +114,58 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/public/verify-cogs/{token}": {
+    "/public/cogs/verify": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /** Verify hybrid post-quantum CoGS CBOR QR token (R08) */
+        /**
+         * Public Certificate of Good Standing verification by serial or QR token (R08)
+         * @description Provide exactly one of `serial` or `token`. `unavailable` (HTTP 503) means the check could not be completed and is never reported as `not_valid`. Signature states are `verified`, `failed`, `unknown` (a check was attempted but could not be decided) and `not_checked` (the register holds no signature for this row).
+         */
         get: {
             parameters: {
-                query?: never;
-                header?: never;
-                path: {
-                    token: string;
+                query?: {
+                    serial?: string;
+                    token?: string;
                 };
+                header?: never;
+                path?: never;
                 cookie?: never;
             };
             requestBody?: never;
             responses: {
                 /** @description Verification outcome */
                 200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["CoGSVerificationResult"];
+                    };
+                };
+                /** @description Neither serial nor token supplied, or both supplied (RFC 9457) */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+                /** @description Verification rate limit exceeded (RFC 9457) */
+                429: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+                /** @description Verification temporarily unavailable; verdict is unavailable and retryable is true */
+                503: {
                     headers: {
                         [name: string]: unknown;
                     };
@@ -288,7 +319,83 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/advocate/complaints/{complaintId}/reply": {
+    "/advocate/cases": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List served complaints scoped to the authenticated advocate roll (Slice 3b) */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Served complaints for the advocate */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            cases: components["schemas"]["AdvocateCaseSummary"][];
+                        };
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/advocate/cases/{complaintId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Retrieve served case counts, server deadline, and whistleblower-redacted narrative */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    complaintId: components["parameters"]["ComplaintIdPath"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Served case detail */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AdvocateCaseDetail"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/advocate/cases/{complaintId}/reply": {
         parameters: {
             query?: never;
             header?: never;
@@ -311,19 +418,17 @@ export interface paths {
             };
             requestBody: {
                 content: {
-                    "application/json": components["schemas"]["RespondentCountReplyRequest"];
+                    "application/json": components["schemas"]["AdvocateReplyRequest"];
                 };
             };
             responses: {
-                /** @description Reply recorded */
-                200: {
+                /** @description Reply recorded (new append-only version) */
+                201: {
                     headers: {
                         [name: string]: unknown;
                     };
                     content: {
-                        "application/json": {
-                            status?: string;
-                        };
+                        "application/json": components["schemas"]["AdvocateReplyResponse"];
                     };
                 };
             };
@@ -422,6 +527,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/workbench/cases": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List workbench cases (COUNSEL, MEDIATOR, SUPERVISOR; excludes ethical-wall files unless caller is on panel) */
+        get: {
+            parameters: {
+                query?: {
+                    limit?: number;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Workbench case list */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            cases: components["schemas"]["WorkbenchCaseItem"][];
+                        };
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/workbench/complaints/{complaintId}/ihadr-notes": {
         parameters: {
             query?: never;
@@ -429,7 +574,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Read IHADR Without Prejudice notes (Kernel RLS enforced) (R06) */
+        /** Read and decrypt IHADR Without Prejudice notes (MEDIATOR and AUDITOR only; Kernel RLS enforced) (R06) */
         get: {
             parameters: {
                 query?: never;
@@ -441,19 +586,21 @@ export interface paths {
             };
             requestBody?: never;
             responses: {
-                /** @description Mediation notes (0 rows for non-mediators/non-auditors) */
+                /** @description Decrypted mediation notes (uniform 403 for non-mediators/non-auditors) */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
                     content: {
-                        "application/json": Record<string, never>[];
+                        "application/json": {
+                            notes: components["schemas"]["IHADRNoteItem"][];
+                        };
                     };
                 };
             };
         };
         put?: never;
-        /** Record IHADR Without Prejudice session note (MEDIATOR only) (R06) */
+        /** Record append-only envelope-encrypted IHADR note (MEDIATOR only) (R06) */
         post: {
             parameters: {
                 query?: never;
@@ -477,7 +624,7 @@ export interface paths {
                         [name: string]: unknown;
                     };
                     content: {
-                        "application/json": Record<string, never>;
+                        "application/json": components["schemas"]["IHADRNoteItem"];
                     };
                 };
             };
@@ -855,6 +1002,211 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/public/complaints/track": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Public minimal complaint stage lookup using reference and derived tracking code */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        ref: string;
+                        code: string;
+                    };
+                };
+            };
+            responses: {
+                /** @description Minimal public stage */
+                200: {
+                    headers: {
+                        "Cache-Control"?: string;
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** @enum {string} */
+                            stage: "RECEIVED" | "PRELIMINARY_INQUIRY" | "IHADR_MEDIATION" | "TRIBUNAL_PROSECUTION" | "CLOSED";
+                            /** Format: date-time */
+                            stage_entered_at: string;
+                            next_step: string;
+                            is_demo: boolean;
+                        };
+                    };
+                };
+                /** @description Invalid reference or tracking code */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+                /** @description Rate limit exceeded */
+                429: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/workbench/complaints/{complaintId}/record-service": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Record first confirmed service of Section 53 notice (COUNSEL or SUPERVISOR) */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    complaintId: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        /** Format: date-time */
+                        served_at: string;
+                        /** @enum {string} */
+                        service_method: "EMAIL" | "REGISTERED_POST" | "PERSONAL_SERVICE";
+                        proof_reference: string;
+                    };
+                };
+            };
+            responses: {
+                /** @description Service recorded */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** Format: uuid */
+                            complaint_id: string;
+                            acc_ref_number: string;
+                            /** Format: date-time */
+                            served_at: string;
+                            /** @enum {string} */
+                            service_method: "EMAIL" | "REGISTERED_POST" | "PERSONAL_SERVICE";
+                            proof_reference: string;
+                            recorded_by: string;
+                            /** Format: date-time */
+                            recorded_at: string;
+                            response_days: number;
+                            /** Format: date-time */
+                            section53_due_at: string;
+                        };
+                    };
+                };
+                /** @description Service already recorded */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/workbench/complaints/{complaintId}/correct-service": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Supervisor MFA correction of recorded Section 53 service details */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    complaintId: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        /** Format: date-time */
+                        served_at: string;
+                        /** @enum {string} */
+                        service_method: "EMAIL" | "REGISTERED_POST" | "PERSONAL_SERVICE";
+                        proof_reference: string;
+                        reason: string;
+                    };
+                };
+            };
+            responses: {
+                /** @description Service corrected */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** Format: uuid */
+                            complaint_id: string;
+                            acc_ref_number: string;
+                            /** Format: date-time */
+                            served_at: string;
+                            /** @enum {string} */
+                            service_method: "EMAIL" | "REGISTERED_POST" | "PERSONAL_SERVICE";
+                            proof_reference: string;
+                            recorded_by: string;
+                            /** Format: date-time */
+                            recorded_at: string;
+                            response_days: number;
+                            /** Format: date-time */
+                            section53_due_at: string;
+                        };
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -886,46 +1238,74 @@ export interface components {
             match_score: number;
         };
         CoGSVerificationResult: {
-            valid: boolean;
-            certificate_serial: string;
-            p105_roll_number: string;
-            advocate_full_name?: string;
-            lsk_practising_status: string;
-            active_sanction_dtc?: string | null;
-            /** Format: date-time */
-            issued_at_utc: string;
-            /** Format: date-time */
-            expires_at_utc: string;
-        };
-        HelpFormIntakeRequest: {
             /** @enum {string} */
-            intake_channel: "ECITIZEN" | "WALK_IN" | "VOICE_KIOSK" | "EMAIL" | "USSD" | "SUA_SPONTE";
+            verdict: "valid" | "expired" | "sanctioned" | "not_valid" | "not_found" | "unavailable";
+            serial?: string;
+            advocate_name?: string;
+            roll_number?: string;
+            /** Format: date-time */
+            expires_at?: string;
+            /** Format: date-time */
+            checked_at: string;
+            ed25519: components["schemas"]["CoGSSignatureState"];
+            mldsa65: components["schemas"]["CoGSSignatureState"];
+            /** @description True when the row is demonstration data loaded by `make seed-demo`. */
+            is_demo: boolean;
+            status_text: string;
+            /** @description Only present with `unavailable`; false means a retry cannot help. */
+            retryable?: boolean;
+        };
+        /**
+         * @description `not_checked` means no signature is on file for this row; `unknown` means a check was attempted but could not be decided (for example, the vault is unreachable).
+         * @enum {string}
+         */
+        CoGSSignatureState: "verified" | "failed" | "unknown" | "not_checked";
+        HelpFormIntakeRequest: {
+            /** @description Ignored by server; channel is derived from verified token claims. */
+            intake_channel?: string;
             county_code: number;
             /** @default NAIROBI_HQ */
             office_region_id: string;
-            /** @description Compatibility field. Storage and quota use the verified bearer token’s issuer-managed complainant_id_hash (64 hexadecimal characters). */
-            complainant_id_hash: string;
-            complainant_pii_enc_b64: string;
-            /** @default false */
-            is_whistleblower_protected: boolean;
-            /** @default false */
-            is_pauperis_waiver_approved: boolean;
+            complainant_id?: string;
             narrative_text: string;
-            /** @enum {string} */
+            /**
+             * @default en
+             * @enum {string}
+             */
             narrative_language: "en" | "sw" | "sheng" | "ksl";
+            /** Format: date */
+            incident_date?: string;
+            /** Format: uuid */
+            respondent_advocate_id?: string;
+            /**
+             * Format: date-time
+             * @description Unverified client claim for offline capture timestamp.
+             */
+            captured_at?: string;
+            /**
+             * @description Unverified client claim for offline capture actor.
+             * @enum {string}
+             */
+            captured_by_claimed?: "en" | "sw" | "sheng" | "ksl";
             /** Format: date-time */
             citizen_readback_confirmed_at?: string | null;
         };
         HelpFormIntakeResponse: {
             /** Format: uuid */
             help_form_id: string;
+            /** Format: uuid */
+            complaint_id?: string;
+            acc_ref_number?: string;
+            tracking_reference?: string;
+            tracking_code?: string;
+            /** Format: date-time */
+            section53_due_at?: string;
+            registration_state: string;
             /** @enum {string} */
             crisis_flag: "NONE" | "SELF_HARM_ALERT" | "VIOLENCE_THREAT";
             /** @example 1199 */
-            helpline_number?: string | null;
-            is_vexatious_flagged: boolean;
-            /** Format: date-time */
-            created_at_utc: string;
+            helpline_number?: string;
+            emergency_message?: string;
         };
         EvidenceSealResponse: {
             /** Format: uuid */
@@ -945,16 +1325,142 @@ export interface components {
             respondent_reply_text: string;
             exhibit_evidence_ids: string[];
         };
+        AdvocateCaseSummary: {
+            /** Format: uuid */
+            complaint_id: string;
+            acc_ref_number: string;
+            current_state: string;
+            /** Format: date-time */
+            served_at: string;
+            /** Format: date-time */
+            section53_due_at?: string;
+            is_demo: boolean;
+        };
+        AdvocateCaseCount: {
+            /** Format: uuid */
+            allegation_id: string;
+            count_number: number;
+            soppec_code: string;
+            claimed_currency: string;
+            claimed_amount: components["schemas"]["DecimalMoney"];
+        };
+        AdvocateNarrative: {
+            /** @enum {string} */
+            status: "REDACTED" | "NOT_REQUIRED" | "WITHHELD";
+            text?: string;
+            replacement_count?: number;
+            withheld_reason?: string;
+        };
+        SafeHarborMonthsRange: {
+            min_months: number;
+            max_months: number;
+            setting_status: string;
+        };
+        AdvocateCaseDetail: {
+            /** Format: uuid */
+            complaint_id: string;
+            acc_ref_number: string;
+            current_state: string;
+            /** Format: date-time */
+            served_at: string;
+            /** Format: date-time */
+            section53_due_at?: string;
+            /** Format: date-time */
+            server_time: string;
+            is_past_due: boolean;
+            counts: components["schemas"]["AdvocateCaseCount"][];
+            alleged_principal_kes: components["schemas"]["DecimalMoney"];
+            has_non_kes_counts: boolean;
+            narrative: components["schemas"]["AdvocateNarrative"];
+            latest_reply_version: number;
+            safe_harbor_months: components["schemas"]["SafeHarborMonthsRange"];
+            is_demo: boolean;
+        };
+        AdvocateReplyCountInput: {
+            /** Format: uuid */
+            allegation_id: string;
+            /** @enum {string} */
+            respondent_plea_posture: "ADMIT_AND_PROPOSE_SETTLEMENT" | "DENY_WITH_SUBSTANTIVE_DEFENCE" | "PLEAD_FEE_DISPUTE_TAXATION" | "PRELIMINARY_OBJECTION";
+            respondent_reply_text: string;
+            exhibit_labels?: string[];
+        };
+        AdvocateSafeHarborInput: {
+            total_kes: components["schemas"]["DecimalMoney"];
+            months: number;
+            client_schedule_kes?: components["schemas"]["DecimalMoney"][];
+        };
+        AdvocateReplyRequest: {
+            counts: components["schemas"]["AdvocateReplyCountInput"][];
+            safe_harbor?: components["schemas"]["AdvocateSafeHarborInput"];
+        };
+        AdvocateSafeHarborResult: {
+            /** Format: uuid */
+            proposal_id: string;
+            status: string;
+            total_kes: components["schemas"]["DecimalMoney"];
+            months: number;
+            schedule_kes: components["schemas"]["DecimalMoney"][];
+            alleged_principal_kes: components["schemas"]["DecimalMoney"];
+            total_differs_from_alleged_principal: boolean;
+        };
+        AdvocateReplyResponse: {
+            /** Format: uuid */
+            reply_id: string;
+            /** Format: uuid */
+            complaint_id: string;
+            version: number;
+            is_late: boolean;
+            /** Format: date-time */
+            submitted_at: string;
+            /** Format: date-time */
+            section53_due_at?: string;
+            safe_harbor?: components["schemas"]["AdvocateSafeHarborResult"];
+        };
         CoGSApplyRequest: {
             /** Format: uuid */
             advocate_id: string;
             ecitizen_payment_ref: string;
         };
         IHADRNoteRequest: {
-            without_prejudice_notes_enc_b64: string;
+            note_text: string;
             settlement_offer_kes?: components["schemas"]["DecimalMoney"];
             /** @enum {string} */
             session_outcome: "IN_PROGRESS" | "SETTLED" | "IMPASSE";
+        };
+        IHADRNoteItem: {
+            /** Format: uuid */
+            note_id: string;
+            /** Format: uuid */
+            complaint_id: string;
+            /** Format: uuid */
+            mediator_officer_id: string;
+            /** Format: date-time */
+            session_date: string;
+            /** @enum {string} */
+            session_outcome: "IN_PROGRESS" | "SETTLED" | "IMPASSE";
+            settlement_offer_kes?: components["schemas"]["DecimalMoney"];
+            note_text: string;
+            key_version: string;
+            created_by_sub: string;
+            /** Format: date-time */
+            created_at: string;
+            is_demo: boolean;
+        };
+        WorkbenchCaseItem: {
+            /** Format: uuid */
+            complaint_id: string;
+            acc_ref_number: string;
+            current_state: string;
+            security_tier: string;
+            office_region_id: string;
+            /** Format: date-time */
+            served_at?: string;
+            /** Format: date-time */
+            section53_due_at?: string;
+            coi_attestation_signed: boolean;
+            respondent_name?: string;
+            respondent_roll_number?: string;
+            is_demo: boolean;
         };
         RecoveryLedgerEntryRequest: {
             /** @enum {string} */

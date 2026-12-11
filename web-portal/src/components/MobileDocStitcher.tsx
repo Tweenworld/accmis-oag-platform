@@ -13,7 +13,6 @@ import {
   type SealResponse,
 } from "../lib/api-client";
 import { formatEat, getLanguage, getServerLanguage, subscribeLanguage, translator } from "../lib/i18n";
-import { getServerStaffSession, getStaffSession, subscribeStaffSession } from "../lib/access-token";
 import { StatusBadge } from "./StatusBadge";
 
 /*
@@ -57,7 +56,6 @@ async function normaliseImage(file: File): Promise<{ bytes: Uint8Array<ArrayBuff
 
 export function MobileDocStitcher({ complaintRef, intakeChannel }: { complaintRef: string; intakeChannel: string }) {
   const t = translator(useSyncExternalStore(subscribeLanguage, getLanguage, getServerLanguage));
-  const session = useSyncExternalStore(subscribeStaffSession, getStaffSession, getServerStaffSession);
   const [pages, setPages] = useState<StagedPage[]>([]);
   const [notices, setNotices] = useState<string[]>([]);
   const [sealing, setSealing] = useState(false);
@@ -162,6 +160,7 @@ export function MobileDocStitcher({ complaintRef, intakeChannel }: { complaintRe
         sealResponseSchema,
       );
       if (result.ok) setReceipt(result.data);
+      else if (result.failure.kind === "http" && result.failure.status === 401) setError(t("evidence.noToken"));
       else setError(t("evidence.failed", { detail: describeFailure(result.failure) }));
     } catch {
       setError(t("evidence.failed", { detail: "the files could not be combined" }));
@@ -258,12 +257,10 @@ export function MobileDocStitcher({ complaintRef, intakeChannel }: { complaintRe
         </ol>
       )}
 
-      {session === null && <p className="text-base text-ink-2">{t("evidence.noToken")}</p>}
-
       <button
         type="button"
         onClick={() => void seal()}
-        disabled={pages.length === 0 || sealing || session === null}
+        disabled={pages.length === 0 || sealing}
         className="touch-target-aaa rounded-lg bg-navy px-5 text-base font-semibold text-white disabled:opacity-60"
       >
         {sealing ? t("evidence.sealing") : t("evidence.seal")}

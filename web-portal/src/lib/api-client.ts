@@ -1,7 +1,6 @@
-﻿import createClient, { type Middleware } from "openapi-fetch";
+import createClient, { type Middleware } from "openapi-fetch";
 import { z } from "zod";
 import type { components } from "../types/generated/accmis-api";
-import { getStaffToken } from "./access-token";
 
 /*
  * Typed access to the ACCMIS API.
@@ -12,8 +11,9 @@ import { getStaffToken } from "./access-token";
  * paths below mirror the Go handlers. Routes that exist only in the OpenAPI file are marked
  * "OpenAPI only": core-go does not serve them yet and the UI handles that honestly.
  *
- * Browsers call same-origin `/api/v1/...`; src/proxy.ts rewrites those requests to the backend
- * (INTERNAL_API_URL), so no CORS configuration and no public backend URL is needed.
+ * Browsers call same-origin `/api/v1/...`; the BFF forwarder at src/app/api/v1/[...path]/route.ts
+ * attaches the server-held access token and streams the request to INTERNAL_API_URL, so no CORS
+ * configuration and no public backend URL is needed.
  */
 
 // ------------------------------------------------------------------ backend location
@@ -39,13 +39,15 @@ type Params<Q = never, P = never> = ([Q] extends [never] ? { query?: never } : {
   ([P] extends [never] ? { path?: never } : { path: P }) & { header?: never; cookie?: never };
 type NoParams = { query?: never; header?: never; path?: never; cookie?: never };
 
+/** intake.go. No sign-in needed; identity is optional and hashed server-side (HMAC + pepper). */
 export interface IntakeRequest {
   intake_channel: string;
   office_region_id?: string;
   county_code: number;
-  complainant_id_hash: string;
   narrative_text: string;
   narrative_language?: string;
+  incident_date?: string;
+  respondent_advocate_id?: string;
 }
 
 export interface SealEvidenceRequest {
@@ -68,8 +70,8 @@ export interface BatchApproveRequest {
   }[];
 }
 
-export type CountReplyRequest = components["schemas"]["RespondentCountReplyRequest"];
-export type PleaPosture = CountReplyRequest["respondent_plea_posture"];
+export type AdvocateReplyBody = components["schemas"]["AdvocateReplyRequest"];
+export type PleaPosture = components["schemas"]["AdvocateReplyCountInput"]["respondent_plea_posture"];
 export const PLEA_POSTURES: readonly PleaPosture[] = [
   "ADMIT_AND_PROPOSE_SETTLEMENT",
   "DENY_WITH_SUBSTANTIVE_DEFENCE",
@@ -78,7 +80,7 @@ export const PLEA_POSTURES: readonly PleaPosture[] = [
 ];
 
 export interface ContractPaths {
-  /** routes.go: public, no token. */
+  /** executive_scorecard.go: public; k>=5 scrubbed by the vault, 503 if scrubbing fails. */
   "/api/v1/executive/scorecard": {
     parameters: NoParams;
     get: { parameters: NoParams; requestBody?: never; responses: { 200: Json<unknown>; default: Problem } };
@@ -92,11 +94,11 @@ export interface ContractPaths {
       responses: { 200: Json<unknown>; default: Problem };
     };
   };
-  /** routes.go: requires a Bearer token carrying a `complainant_id_hash` claim. */
+  /** intake.go: no token. Requires X-Idempotency-Key; replays return the stored response. */
   "/api/v1/complaints/intake": {
     parameters: NoParams;
     post: {
-      parameters: NoParams;
+      parameters: { query?: never; header: { "X-Idempotency-Key": string }; path?: never; cookie?: never };
       requestBody: { content: { "application/json": IntakeRequest } };
       responses: { 201: Json<unknown>; default: Problem };
     };
@@ -128,22 +130,87 @@ export interface ContractPaths {
       responses: { 200: Json<unknown>; default: Problem };
     };
   };
-  /** OpenAPI only: not served by core-go yet. */
-  "/api/v1/public/verify-cogs/{token}": {
+  /** public_verify.go: exactly one of serial or token. 503 + verdict "unavailable" on outage. */
+  "/api/v1/public/cogs/verify": {
     parameters: NoParams;
     get: {
-      parameters: Params<never, { token: string }>;
+      parameters: Params<{ serial?: string; token?: string }>;
+      requestBody?: never;
+      responses: { 200: Json<unknown>; 503: Json<unknown>; default: Problem };
+    };
+  };
+  /** public_tracker.go: public minimal stage lookup by ref + derived tracking code. */
+  "/api/v1/public/complaints/track": {
+    parameters: NoParams;
+    post: {
+      parameters: NoParams;
+      requestBody: { content: { "application/json": { ref: string; code: string } } };
+      responses: { 200: Json<unknown>; 404: Problem; 429: Problem; default: Problem };
+    };
+  };
+  /** section53_service.go: COUNSEL or SUPERVISOR records first Section 53 service. */
+  "/api/v1/workbench/complaints/{complaintId}/record-service": {
+    parameters: NoParams;
+    post: {
+      parameters: Params<never, { complaintId: string }>;
+      requestBody: {
+        content: {
+          "application/json": {
+            served_at: string;
+            service_method: "EMAIL" | "REGISTERED_POST" | "PERSONAL_SERVICE";
+            proof_reference: string;
+          };
+        };
+      };
+      responses: { 200: Json<unknown>; 409: Problem; default: Problem };
+    };
+  };
+  /** workbench_ihadr.go: COUNSEL, MEDIATOR, SUPERVISOR; excludes ethical-wall files unless on panel. */
+  "/api/v1/workbench/cases": {
+    parameters: NoParams;
+    get: {
+      parameters: NoParams;
       requestBody?: never;
       responses: { 200: Json<unknown>; default: Problem };
     };
   };
-  /** OpenAPI only: not served by core-go yet. One count per request. */
-  "/api/v1/advocate/complaints/{complaintId}/reply": {
+  /** workbench_ihadr.go: MEDIATOR/AUDITOR read, MEDIATOR write; uniform 403 for all other roles. */
+  "/api/v1/workbench/complaints/{complaintId}/ihadr-notes": {
+    parameters: NoParams;
+    get: {
+      parameters: Params<never, { complaintId: string }>;
+      requestBody?: never;
+      responses: { 200: Json<unknown>; default: Problem };
+    };
+    post: {
+      parameters: { query?: never; header: { "X-Idempotency-Key": string }; path: { complaintId: string }; cookie?: never };
+      requestBody: { content: { "application/json": components["schemas"]["IHADRNoteRequest"] } };
+      responses: { 201: Json<unknown>; default: Problem };
+    };
+  };
+  /** advocate_reply.go: requires ADVOCATE (or ADMIN) role; scoped to advocate's P.105 roll. */
+  "/api/v1/advocate/cases": {
+    parameters: NoParams;
+    get: {
+      parameters: NoParams;
+      requestBody?: never;
+      responses: { 200: Json<unknown>; default: Problem };
+    };
+  };
+  "/api/v1/advocate/cases/{complaintId}": {
+    parameters: NoParams;
+    get: {
+      parameters: Params<never, { complaintId: string }>;
+      requestBody?: never;
+      responses: { 200: Json<unknown>; default: Problem };
+    };
+  };
+  "/api/v1/advocate/cases/{complaintId}/reply": {
     parameters: NoParams;
     post: {
-      parameters: Params<never, { complaintId: string }>;
-      requestBody: { content: { "application/json": CountReplyRequest } };
-      responses: { 200: Json<unknown>; default: Problem };
+      parameters: { query?: never; header: { "X-Idempotency-Key": string }; path: { complaintId: string }; cookie?: never };
+      requestBody: { content: { "application/json": AdvocateReplyBody } };
+      responses: { 201: Json<unknown>; default: Problem };
     };
   };
 }
@@ -164,12 +231,44 @@ export type AdvocateSearchRow = z.infer<typeof advocateSearchRowSchema>;
 export const advocateSearchResponseSchema = z.array(advocateSearchRowSchema);
 
 export const intakeResponseSchema = z.object({
-  help_form_id: z.string(),
+  help_form_id: z.string().uuid(),
+  complaint_id: z.string().uuid(),
+  acc_ref_number: z.string().regex(/^ACC\/\d{4}\/\d{5}$/),
+  tracking_reference: z.string().optional(),
+  tracking_code: z.string().optional(),
+  /** Empty until the s.53 notice is served; the deadline is never guessed. */
+  section53_due_at: z.string().optional(),
+  /** The deadline workflow starts asynchronously (outbox); the UI must say so honestly. */
+  registration_state: z.enum(["PENDING_DEADLINE_WORKFLOW", "REGISTERED"]),
   crisis_flag: z.enum(["NONE", "SELF_HARM_ALERT", "VIOLENCE_THREAT"]),
   helpline_number: z.string().optional(),
   emergency_message: z.string().optional(),
+  crisis: z
+    .object({ flag: z.string(), helpline: z.string(), emergency: z.string(), message: z.string().optional() })
+    .optional(),
 });
 export type IntakeResponse = z.infer<typeof intakeResponseSchema>;
+
+export const publicTrackerResponseSchema = z.object({
+  stage: z.enum(["RECEIVED", "PRELIMINARY_INQUIRY", "IHADR_MEDIATION", "TRIBUNAL_PROSECUTION", "CLOSED"]),
+  stage_entered_at: z.string().min(1),
+  next_step: z.string().min(1),
+  is_demo: z.boolean(),
+});
+export type PublicTrackerResponse = z.infer<typeof publicTrackerResponseSchema>;
+
+export const recordServiceResponseSchema = z.object({
+  complaint_id: z.string().uuid(),
+  acc_ref_number: z.string(),
+  served_at: z.string().min(1),
+  service_method: z.enum(["EMAIL", "REGISTERED_POST", "PERSONAL_SERVICE"]),
+  proof_reference: z.string(),
+  recorded_by: z.string(),
+  recorded_at: z.string().min(1),
+  response_days: z.number().int().positive(),
+  section53_due_at: z.string().min(1),
+});
+export type RecordServiceResponse = z.infer<typeof recordServiceResponseSchema>;
 
 export const sealResponseSchema = z.object({
   evidence_id: z.string().min(1),
@@ -196,36 +295,84 @@ export const batchApproveResponseSchema = z.object({
   failed: z.number().int(),
 });
 
-/** OpenAPI `CoGSVerificationResult`. */
+/**
+ * public_verify.go response. Signatures are four-state: "not_checked" means no signature is on
+ * file, "unknown" means a check was attempted but could not be decided, and "unavailable" is
+ * never "not valid".
+ */
+const signatureState = z.enum(["verified", "failed", "unknown", "not_checked"]);
+export const COGS_VERDICTS = ["valid", "expired", "sanctioned", "not_valid", "not_found", "unavailable"] as const;
 export const cogsVerificationSchema = z.object({
-  valid: z.boolean(),
-  certificate_serial: z.string(),
-  p105_roll_number: z.string(),
-  advocate_full_name: z.string().optional(),
-  lsk_practising_status: z.string(),
-  active_sanction_dtc: z.string().nullable().optional(),
-  issued_at_utc: z.string(),
-  expires_at_utc: z.string(),
+  verdict: z.enum(COGS_VERDICTS),
+  serial: z.string().optional(),
+  advocate_name: z.string().optional(),
+  roll_number: z.string().optional(),
+  expires_at: z.string().optional(),
+  checked_at: z.string(),
+  ed25519: signatureState,
+  mldsa65: signatureState,
+  is_demo: z.boolean(),
+  status_text: z.string(),
+  retryable: z.boolean().optional(),
 });
 export type CoGSVerification = z.infer<typeof cogsVerificationSchema>;
+export type CoGSVerdict = CoGSVerification["verdict"];
 
-/** The scorecard handler's fields: integer counts plus one exact decimal string. */
-export const scorecardSchema = z.record(z.union([z.number().int(), z.string().regex(/^-?\d+(\.\d{1,2})?$/)]));
-export type Scorecard = z.infer<typeof scorecardSchema>;
+/** The 16 scalar KPI fields: integer counts plus one exact decimal string. */
+export const scorecardKpiSchema = z.object({
+  active_running_files: z.number().int(),
+  walkin_counter_logs: z.number().int(),
+  total_registered_complaints: z.number().int(),
+  cogs_requests_received: z.number().int(),
+  cogs_approved_count: z.number().int(),
+  cogs_denied_count: z.number().int(),
+  ihadr_referred_count: z.number().int(),
+  ihadr_settled_count: z.number().int(),
+  ihadr_escalated_count: z.number().int(),
+  total_recovered_kes: z.string().regex(/^\d+\.\d{2}$/),
+  dt_filings_count: z.number().int(),
+  dt_total_dispositions: z.number().int(),
+  active_suspensions_count: z.number().int(),
+  active_strikeoffs_count: z.number().int(),
+  outreach_events_count: z.number().int(),
+  outreach_students_reached: z.number().int(),
+});
+export type Scorecard = z.infer<typeof scorecardKpiSchema>;
+
+const countyCellSchema = z.object({
+  county_code: z.number().int(),
+  county_name: z.string().optional(),
+  complaint_count: z.number().int().nullable(),
+  suppressed: z.boolean(),
+});
+export type CountyCell = z.infer<typeof countyCellSchema>;
+
+/** executive_scorecard.go: KPIs plus k>=5 scrubbed county cells and the view refresh time. */
+export const scorecardSchema = scorecardKpiSchema.extend({
+  as_of: z.string().min(1),
+  includes_demo_data: z.boolean().optional(),
+  scrub_suppressed_cells: z.number().int().nonnegative(),
+  county_cells: z.array(countyCellSchema).nullable(),
+});
+export type ScorecardResponse = z.infer<typeof scorecardSchema>;
 
 // ------------------------------------------------------------------ client + middleware
 let requestCounter = 0;
 
-/** Adds X-Request-ID and, when a staff token is held in memory, the Bearer token. */
+/**
+ * Adds X-Request-ID and, on state-changing requests, `X-Requested-With`. The browser never holds
+ * an access token: the BFF attaches it, and `X-Requested-With` lets the BFF's CSRF check tell a
+ * same-origin page call from a cross-site form post.
+ */
 const authMiddleware: Middleware = {
   async onRequest({ request }) {
     if (!request.headers.has("X-Request-ID")) {
       requestCounter += 1;
       request.headers.set("X-Request-ID", `${crypto.randomUUID()}-${requestCounter}`);
     }
-    const token = getStaffToken();
-    if (token !== null && !request.headers.has("Authorization")) {
-      request.headers.set("Authorization", `Bearer ${token}`);
+    const method = request.method.toUpperCase();
+    if (method !== "GET" && method !== "HEAD" && !request.headers.has("X-Requested-With")) {
+      request.headers.set("X-Requested-With", "accmis-bff");
     }
     return request;
   },
@@ -235,7 +382,7 @@ function browserBaseUrl(): string {
   return typeof window === "undefined" ? "http://localhost" : window.location.origin;
 }
 
-/** Browser client: same-origin `/api/v1`, rewritten to the backend by src/proxy.ts. */
+/** Browser client: same-origin `/api/v1`, forwarded by src/app/api/v1/[...path]/route.ts. */
 export const api = createClient<ContractPaths>({ baseUrl: browserBaseUrl(), headers: { Accept: "application/json" } });
 api.use(authMiddleware);
 
@@ -370,8 +517,8 @@ export function formatKesExact(raw: string): string {
  * installments truncated to the cent, remainder cents on the final installment. A preview only;
  * the server's schedule is authoritative.
  */
-export function computeSafeHarborCentsSchedule(totalCents: bigint, months: number): bigint[] {
-  if (totalCents <= 0n || !Number.isInteger(months) || months < 1 || months > 36) return [];
+export function computeSafeHarborCentsSchedule(totalCents: bigint, months: number, maxMonths = 120): bigint[] {
+  if (totalCents <= 0n || !Number.isInteger(months) || months < 1 || months > maxMonths) return [];
   const count = BigInt(months);
   const base = totalCents / count;
   const schedule: bigint[] = Array.from({ length: months - 1 }, () => base);
@@ -379,10 +526,127 @@ export function computeSafeHarborCentsSchedule(totalCents: bigint, months: numbe
   return schedule;
 }
 
+/** Formats cents as plain decimal string ("15000.00") for API comparison. */
+export function formatCentsToPlainDecimal(cents: bigint): string {
+  const negative = cents < 0n;
+  const abs = negative ? -cents : cents;
+  const whole = (abs / 100n).toString();
+  const frac = (abs % 100n).toString().padStart(2, "0");
+  return `${negative ? "-" : ""}${whole}.${frac}`;
+}
+
+export const workbenchCaseItemSchema = z.object({
+  complaint_id: z.string().uuid(),
+  acc_ref_number: z.string(),
+  current_state: z.string(),
+  security_tier: z.string(),
+  office_region_id: z.string(),
+  served_at: z.string().optional(),
+  section53_due_at: z.string().optional(),
+  coi_attestation_signed: z.boolean(),
+  respondent_name: z.string().optional(),
+  respondent_roll_number: z.string().optional(),
+  is_demo: z.boolean(),
+});
+export type WorkbenchCaseItem = z.infer<typeof workbenchCaseItemSchema>;
+
+export const workbenchCaseListSchema = z.object({
+  cases: z.array(workbenchCaseItemSchema),
+});
+
+export const ihadrNoteItemSchema = z.object({
+  note_id: z.string().uuid(),
+  complaint_id: z.string().uuid(),
+  mediator_officer_id: z.string().uuid(),
+  session_date: z.string(),
+  session_outcome: z.enum(["IN_PROGRESS", "SETTLED", "IMPASSE"]),
+  settlement_offer_kes: z.string().optional(),
+  note_text: z.string(),
+  key_version: z.string(),
+  created_by_sub: z.string(),
+  created_at: z.string(),
+  is_demo: z.boolean(),
+});
+export type IHADRNoteItem = z.infer<typeof ihadrNoteItemSchema>;
+
+export const ihadrNoteListSchema = z.object({
+  notes: z.array(ihadrNoteItemSchema),
+});
+
+export const advocateCaseSummarySchema = z.object({
+  complaint_id: z.string().uuid(),
+  acc_ref_number: z.string(),
+  current_state: z.string(),
+  served_at: z.string(),
+  section53_due_at: z.string().optional(),
+  is_demo: z.boolean(),
+});
+export type AdvocateCaseSummary = z.infer<typeof advocateCaseSummarySchema>;
+
+export const advocateCaseListSchema = z.object({
+  cases: z.array(advocateCaseSummarySchema),
+});
+
+export const advocateCaseDetailSchema = z.object({
+  complaint_id: z.string().uuid(),
+  acc_ref_number: z.string(),
+  current_state: z.string(),
+  served_at: z.string(),
+  section53_due_at: z.string().optional(),
+  server_time: z.string(),
+  is_past_due: z.boolean(),
+  counts: z.array(
+    z.object({
+      allegation_id: z.string().uuid(),
+      count_number: z.number().int(),
+      soppec_code: z.string(),
+      claimed_currency: z.string(),
+      claimed_amount: z.string(),
+    }),
+  ),
+  alleged_principal_kes: z.string(),
+  has_non_kes_counts: z.boolean(),
+  narrative: z.object({
+    status: z.enum(["REDACTED", "NOT_REQUIRED", "WITHHELD"]),
+    text: z.string().optional(),
+    replacement_count: z.number().int().optional(),
+    withheld_reason: z.string().optional(),
+  }),
+  latest_reply_version: z.number().int(),
+  safe_harbor_months: z.object({
+    min_months: z.number().int(),
+    max_months: z.number().int(),
+    setting_status: z.string(),
+  }),
+  is_demo: z.boolean(),
+});
+export type AdvocateCaseDetail = z.infer<typeof advocateCaseDetailSchema>;
+
+export const advocateReplyResponseSchema = z.object({
+  reply_id: z.string().uuid(),
+  complaint_id: z.string().uuid(),
+  version: z.number().int(),
+  is_late: z.boolean(),
+  submitted_at: z.string(),
+  section53_due_at: z.string().optional(),
+  safe_harbor: z
+    .object({
+      proposal_id: z.string().uuid(),
+      status: z.string(),
+      total_kes: z.string(),
+      months: z.number().int(),
+      schedule_kes: z.array(z.string()),
+      alleged_principal_kes: z.string(),
+      total_differs_from_alleged_principal: z.boolean(),
+    })
+    .optional(),
+});
+export type AdvocateReplyResponse = z.infer<typeof advocateReplyResponseSchema>;
+
 // ------------------------------------------------------------------ cached scorecard snapshot
 /**
  * Shown only when the scorecard API fails, labelled "Cached snapshot, not live". Values are the
- * verified FY 2026/27 Q1 baseline (AGENTS.md R01; outreach counts match db/seed/003_kenya_baseline.sql).
+ * verified FY 2026/27 Q1 baseline (AGENTS.md R01; outreach counts match db/reference/003_kenya_baseline.sql).
  */
 export const Q1_VERIFIED_FALLBACK_PERIOD = "FY 2026/27 Q1";
 export const Q1_VERIFIED_FALLBACK: Scorecard = {

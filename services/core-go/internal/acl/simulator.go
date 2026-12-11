@@ -15,9 +15,10 @@ type SimulatedAgencyEvent struct {
 // for live demonstration and circuit-breaker resilience testing (R03, R04, R21).
 func BuildDemoAgencyEvent(eventType, p105, orderRef string) SimulatedAgencyEvent {
 	agency := "LSK_ROLL"
-	if eventType == "HC_S62_STAY_GRANTED" {
+	switch eventType {
+	case "HC_S62_STAY_GRANTED":
 		agency = "JUDICIARY_HC"
-	} else if eventType == "PAUPERIS_VOUCHER_ISSUED" {
+	case "PAUPERIS_VOUCHER_ISSUED":
 		agency = "ECITIZEN_PAY"
 	}
 

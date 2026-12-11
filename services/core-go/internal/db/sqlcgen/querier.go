@@ -12,10 +12,17 @@ import (
 
 type Querier interface {
 	AcquireMerkleLogLock(ctx context.Context) error
+	AppendAuditMerkleEntry(ctx context.Context, arg AppendAuditMerkleEntryParams) (AuditMerkleLog, error)
 	// Idempotently appends NO_ACC_RESPONSE when 14-day Section 53 deadline expires
 	AppendSection53ContemptCount(ctx context.Context, complaintID uuid.UUID) (ComplaintAllegation, error)
 	ApproveCoGSRequest(ctx context.Context, arg ApproveCoGSRequestParams) (CogsRequest, error)
+	// =============================================================================
+	// SLICE 1 TASK D: CONCURRENT OUTBOX CLAIMING (FOR UPDATE SKIP LOCKED)
+	// =============================================================================
+	ClaimPendingOutboxEvents(ctx context.Context, batchSize int32) ([]Outbox, error)
 	ClaimUnsignedCoGS(ctx context.Context, arg ClaimUnsignedCoGSParams) (CogsRequest, error)
+	CompleteIdempotencyKey(ctx context.Context, arg CompleteIdempotencyKeyParams) (int64, error)
+	CorrectSection53ServiceDetails(ctx context.Context, arg CorrectSection53ServiceDetailsParams) (CorrectSection53ServiceDetailsRow, error)
 	CountRecentHelpFormsByIdentity(ctx context.Context, complainantIDHash string) (int64, error)
 	// ACCMIS TYPE-SAFE SQLC QUERIES — CORE INTAKE, TRIAGE, WORKBENCH & SCORECARD
 	// Compiled by sqlc v1.31.1 against PostgreSQL 18.7 (001_init_schema.sql)
@@ -23,29 +30,93 @@ type Querier interface {
 	// Detects potential duplicate or mass-victim syndicate filings via exact identity hash
 	// or BGE-M3 pgvector cosine similarity > 0.82 within a rolling window
 	FindHybridDuplicateComplaints(ctx context.Context, arg FindHybridDuplicateComplaintsParams) ([]FindHybridDuplicateComplaintsRow, error)
+	GetActiveStaffOfficerBySub(ctx context.Context, keycloakSub string) (GetActiveStaffOfficerBySubRow, error)
+	GetAdvocateCase(ctx context.Context, arg GetAdvocateCaseParams) (GetAdvocateCaseRow, error)
 	// Single-round-trip indexed evaluation for Constitution Art. 47 & High Court s.62 stays (R09, R21)
 	GetAdvocateCoGSClearanceFacts(ctx context.Context, advocateID uuid.UUID) (GetAdvocateCoGSClearanceFactsRow, error)
 	GetCoGSRequestByID(ctx context.Context, cogsID uuid.UUID) (CogsRequest, error)
+	// ACCMIS E2E WIRING QUERIES — idempotency, outbox, public verification, scorecard cells
+	// Compiled by sqlc v1.31.1. Schema additions live in db/migrations/006_e2e_wiring.sql.
+	// =============================================================================
+	// PUBLIC CoGS VERIFICATION (R08)
+	// =============================================================================
+	GetCoGSVerificationBySerial(ctx context.Context, certificateSerial string) (GetCoGSVerificationBySerialRow, error)
 	GetComplaintByAccRef(ctx context.Context, accRefNumber string) (Complaint, error)
 	GetComplaintByID(ctx context.Context, complaintID uuid.UUID) (Complaint, error)
+	GetComplaintForIHADRNote(ctx context.Context, complaintID uuid.UUID) (GetComplaintForIHADRNoteRow, error)
+	// =============================================================================
+	// SLICE 1 TASK C: PUBLIC CASE TRACKER
+	// =============================================================================
+	GetComplaintForPublicTracker(ctx context.Context, accRefNumber string) (GetComplaintForPublicTrackerRow, error)
+	// =============================================================================
+	// SLICE 1 TASK B: SECTION 53 SERVICE OF NOTICE + CORRECTION
+	// =============================================================================
+	GetComplaintForS53Service(ctx context.Context, complaintID uuid.UUID) (GetComplaintForS53ServiceRow, error)
 	GetHelpFormByID(ctx context.Context, helpFormID uuid.UUID) (HelpForm, error)
+	GetIdempotencyKey(ctx context.Context, arg GetIdempotencyKeyParams) (IdempotencyKey, error)
+	// =============================================================================
+	// APPEND-ONLY AUDIT CHAIN (R30) — callers hold pg_advisory_xact_lock('audit_merkle_log')
+	// =============================================================================
+	GetLastAuditEntryHash(ctx context.Context) (string, error)
+	GetLatestAdvocateReply(ctx context.Context, complaintID uuid.UUID) (GetLatestAdvocateReplyRow, error)
 	GetLatestAuditMerkleHash(ctx context.Context) (string, error)
-	GetQuarterlyAccScorecard(ctx context.Context) (MvQuarterlyAccScorecard, error)
+	// Explicit columns: avg_citizen_csat_score is NULL until the first CSAT reply and is
+	// not part of the published 16-field scorecard, so it is not selected here.
+	GetQuarterlyAccScorecard(ctx context.Context) (GetQuarterlyAccScorecardRow, error)
+	GetQuarterlyAccScorecardDemo(ctx context.Context) (MvQuarterlyAccScorecardDemo, error)
+	GetS53ResponseWindowDays(ctx context.Context) (int32, error)
+	GetSafeHarborMonthsRange(ctx context.Context) (GetSafeHarborMonthsRangeRow, error)
+	HasOfficerConflictWithFirm(ctx context.Context, arg HasOfficerConflictWithFirmParams) (bool, error)
+	// version, submitted_at, is_late and is_demo are overwritten by trg_prepare_advocate_reply.
+	InsertAdvocateReply(ctx context.Context, arg InsertAdvocateReplyParams) (InsertAdvocateReplyRow, error)
 	InsertAuditMerkleLog(ctx context.Context, arg InsertAuditMerkleLogParams) (AuditMerkleLog, error)
 	InsertCoGSRequest(ctx context.Context, arg InsertCoGSRequestParams) (CogsRequest, error)
 	InsertComplaintAllegation(ctx context.Context, arg InsertComplaintAllegationParams) (ComplaintAllegation, error)
+	InsertEncryptedIHADRNote(ctx context.Context, arg InsertEncryptedIHADRNoteParams) (InsertEncryptedIHADRNoteRow, error)
 	// Executed inside WithRLSContext(MEDIATOR) — Kernel RLS blocks non-mediators
 	InsertIHADRMediationNote(ctx context.Context, arg InsertIHADRMediationNoteParams) (IhadrMediationNote, error)
 	InsertNotificationServiceLog(ctx context.Context, arg InsertNotificationServiceLogParams) (NotificationServiceLog, error)
+	// =============================================================================
+	// TRANSACTIONAL OUTBOX
+	// =============================================================================
+	InsertOutboxEvent(ctx context.Context, arg InsertOutboxEventParams) (Outbox, error)
+	InsertSafeHarborProposal(ctx context.Context, arg InsertSafeHarborProposalParams) (InsertSafeHarborProposalRow, error)
+	ListAdvocateCaseAllegations(ctx context.Context, complaintID uuid.UUID) ([]ListAdvocateCaseAllegationsRow, error)
+	// =============================================================================
+	// SLICE 3B: RESPONDENT ADVOCATE CASE VIEW + REPLY (R19, R41)
+	// Every query runs inside db.WithRLSContext with role ADVOCATE and app.p105_roll_number
+	// bound; the explicit roll/served predicates below repeat what the RLS policies enforce.
+	// =============================================================================
+	ListAdvocateServedCases(ctx context.Context, p105RollNumber string) ([]ListAdvocateServedCasesRow, error)
 	ListAllegationsByComplaint(ctx context.Context, complaintID uuid.UUID) ([]ComplaintAllegation, error)
+	// =============================================================================
+	// SCORECARD CELLS (R01, R05) — raw counts only; the Go layer scrubs via the vault.
+	// =============================================================================
+	ListCountyCellsForScrub(ctx context.Context) ([]VCountyRawDistribution, error)
+	ListCountyCellsForScrubDemo(ctx context.Context) ([]VCountyRawDistributionDemo, error)
 	ListCountyRawDistribution(ctx context.Context) ([]VCountyRawDistribution, error)
+	ListEncryptedIHADRNotes(ctx context.Context, complaintID uuid.UUID) ([]ListEncryptedIHADRNotesRow, error)
 	// Returns 0 rows if app.user_role is PROSECUTOR/COUNSEL/CLERK due to FORCE ROW LEVEL SECURITY
 	ListIHADRNotesByComplaint(ctx context.Context, complaintID uuid.UUID) ([]IhadrMediationNote, error)
+	ListPendingOutboxEvents(ctx context.Context, batchSize int32) ([]Outbox, error)
+	ListRedactionTermsForComplaint(ctx context.Context, complaintID uuid.UUID) ([]string, error)
 	ListSoppecCategoryBreakdown(ctx context.Context) ([]VSoppecCategoryBreakdown, error)
+	ListSoppecCellsForScrub(ctx context.Context) ([]ListSoppecCellsForScrubRow, error)
+	ListSoppecCellsForScrubDemo(ctx context.Context) ([]ListSoppecCellsForScrubDemoRow, error)
+	ListWorkbenchCases(ctx context.Context, arg ListWorkbenchCasesParams) ([]ListWorkbenchCasesRow, error)
 	// Read clearance in a subsequent statement so it sees writers that committed while this waited.
 	LockCoGSClearanceInputs(ctx context.Context, advocateID uuid.UUID) error
 	MarkHelpFormConverted(ctx context.Context, helpFormID uuid.UUID) error
+	MarkOutboxAttemptFailed(ctx context.Context, arg MarkOutboxAttemptFailedParams) error
+	MarkOutboxPublished(ctx context.Context, outboxID uuid.UUID) error
+	// =============================================================================
+	// REGISTRATION REFERENCE
+	// =============================================================================
+	NextAccRefNumber(ctx context.Context, refYear int32) (string, error)
 	PrepareManuallyApprovedCoGS(ctx context.Context, arg PrepareManuallyApprovedCoGSParams) (int64, error)
+	// First confirmed service wins; later channel confirmations never move the deadline.
+	RecordSection53Service(ctx context.Context, arg RecordSection53ServiceParams) (RecordSection53ServiceRow, error)
+	RecordSection53ServiceDetails(ctx context.Context, arg RecordSection53ServiceDetailsParams) (RecordSection53ServiceDetailsRow, error)
 	RegisterComplaintFromHelpForm(ctx context.Context, arg RegisterComplaintFromHelpFormParams) (Complaint, error)
 	// Bilingual trigram fuzzy search across name, law firm, town & building
 	// Pair with SET LOCAL pg_trgm.word_similarity_threshold = 0.30 in the calling transaction.
@@ -58,6 +129,10 @@ type Querier interface {
 	SignCoIAttestation(ctx context.Context, arg SignCoIAttestationParams) (Complaint, error)
 	SubmitRespondentCountReply(ctx context.Context, arg SubmitRespondentCountReplyParams) (ComplaintAllegation, error)
 	TransitionComplaintState(ctx context.Context, arg TransitionComplaintStateParams) (Complaint, error)
+	// =============================================================================
+	// IDEMPOTENCY (R44 / web replay)
+	// =============================================================================
+	TryClaimIdempotencyKey(ctx context.Context, arg TryClaimIdempotencyKeyParams) (IdempotencyKey, error)
 }
 
 var _ Querier = (*Queries)(nil)

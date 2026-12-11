@@ -2,7 +2,9 @@ package httptransport
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -57,8 +59,9 @@ func (auth ActorAuth) requireActor(api huma.API, requireRole bool) func(huma.Con
 			return
 		}
 		var claims struct {
-			Type        string `json:"typ"`
-			ACR         string `json:"acr"`
+			Type        string          `json:"typ"`
+			ACR         string          `json:"acr"`
+			P105Roll    json.RawMessage `json:"p105_roll_number"`
 			RealmAccess struct {
 				Roles []string `json:"roles"`
 			} `json:"realm_access"`
@@ -68,7 +71,7 @@ func (auth ActorAuth) requireActor(api huma.API, requireRole bool) func(huma.Con
 			return
 		}
 
-		actor := db.ActorClaims{Subject: verified.Subject, ACR: claims.ACR}
+		actor := db.ActorClaims{Subject: verified.Subject, ACR: claims.ACR, P105RollNumber: p105FromClaim(claims.P105Roll)}
 		if requireRole {
 			for _, role := range claims.RealmAccess.Roles {
 				if !db.IsRLSRole(role) {
@@ -87,6 +90,80 @@ func (auth ActorAuth) requireActor(api huma.API, requireRole bool) func(huma.Con
 		}
 		next(huma.WithValue(ctx, actorContextKey{}, actor))
 	}
+}
+
+// optionalActor validates a Bearer token when Authorization is present (failing closed on
+// invalid tokens) and allows unauthenticated requests to proceed without an actor.
+func (auth ActorAuth) optionalActor(api huma.API) func(huma.Context, func(huma.Context)) {
+	return func(ctx huma.Context, next func(huma.Context)) {
+		rawAuth := strings.TrimSpace(ctx.Header("Authorization"))
+		if rawAuth == "" {
+			next(ctx)
+			return
+		}
+		token, ok := bearerToken(rawAuth)
+		if !ok {
+			writeActorUnauthorized(api, ctx)
+			return
+		}
+		verified, err := auth.verifier.Verify(ctx.Context(), token)
+		if err != nil || strings.TrimSpace(verified.Subject) == "" {
+			writeActorUnauthorized(api, ctx)
+			return
+		}
+		var claims struct {
+			Type        string          `json:"typ"`
+			ACR         string          `json:"acr"`
+			P105Roll    json.RawMessage `json:"p105_roll_number"`
+			RealmAccess struct {
+				Roles []string `json:"roles"`
+			} `json:"realm_access"`
+		}
+		if err := verified.Claims(&claims); err != nil || claims.Type != "Bearer" {
+			writeActorUnauthorized(api, ctx)
+			return
+		}
+		actor := db.ActorClaims{Subject: verified.Subject, ACR: claims.ACR, P105RollNumber: p105FromClaim(claims.P105Roll)}
+		for _, role := range claims.RealmAccess.Roles {
+			if !db.IsRLSRole(role) {
+				continue
+			}
+			if actor.Role != "" && actor.Role != role {
+				_ = huma.WriteErr(api, ctx, http.StatusForbidden, "bearer token has multiple ACCMIS roles")
+				return
+			}
+			actor.Role = role
+		}
+		next(huma.WithValue(ctx, actorContextKey{}, actor))
+	}
+}
+
+var p105RollPattern = regexp.MustCompile(`^P\.105/\d{4,6}/\d{2}$`)
+
+// p105FromClaim accepts the roll number as a string or a single-element array (Keycloak user
+// attributes may serialise either way). Anything else, including several different values,
+// yields "" so the caller is treated as having no roll.
+func p105FromClaim(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var single string
+	if err := json.Unmarshal(raw, &single); err == nil {
+		single = strings.TrimSpace(single)
+		if p105RollPattern.MatchString(single) {
+			return single
+		}
+		return ""
+	}
+	var many []string
+	if err := json.Unmarshal(raw, &many); err != nil || len(many) != 1 {
+		return ""
+	}
+	value := strings.TrimSpace(many[0])
+	if p105RollPattern.MatchString(value) {
+		return value
+	}
+	return ""
 }
 
 func bearerToken(value string) (string, bool) {

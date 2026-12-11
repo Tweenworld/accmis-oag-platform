@@ -3,7 +3,6 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { RefreshCw } from "lucide-react";
 import { en } from "../lib/i18n";
-import { subscribeStaffSession } from "../lib/access-token";
 import {
   flushOfflineQueue,
   getOfflineCountServerSnapshot,
@@ -26,8 +25,6 @@ function describe(outcome: FlushOutcome): string {
   switch (outcome.status) {
     case "done":
       return en("sync.result", { synced: outcome.synced, left: outcome.remaining });
-    case "no-token":
-      return en("sync.needsToken");
     case "locked":
       return en("sync.blocked");
     default:
@@ -42,8 +39,8 @@ export function DynamicIslandSync() {
   const [syncing, setSyncing] = useState(false);
   const [message, setMessage] = useState("");
 
-  // Automatic sync when the connection returns or a staff token is set. Records the server
-  // rejected permanently are left for an explicit "Sync now".
+  // Automatic sync when the connection returns. Records the server rejected permanently are left
+  // for an explicit "Sync now".
   useEffect(() => {
     let cancelled = false;
     const attempt = () => {
@@ -52,12 +49,10 @@ export function DynamicIslandSync() {
       });
     };
     window.addEventListener("online", attempt);
-    const unsubscribe = subscribeStaffSession(attempt);
     attempt();
     return () => {
       cancelled = true;
       window.removeEventListener("online", attempt);
-      unsubscribe();
     };
   }, []);
 

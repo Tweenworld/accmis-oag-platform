@@ -247,14 +247,6 @@ const STRINGS = {
   "intake.step4.respondentLine": { en: "Respondent advocate: {name}", sw: r("Wakili anayelalamikiwa: {name}") },
   "intake.step4.submit": { en: "Send my complaint", sw: r("Tuma malalamishi yangu") },
   "intake.step4.submitting": { en: "Sending…", sw: r("Inatuma…") },
-  "intake.step4.noToken": {
-    en: "You are not signed in. The server requires a verified eCitizen sign-in, which is not yet connected to this portal.",
-    sw: r("Hujaingia. Seva inahitaji kuingia kwa eCitizen iliyothibitishwa, ambayo bado haijaunganishwa na tovuti hii."),
-  },
-  "intake.step4.noIdentityClaim": {
-    en: "Your sign-in does not include a verified complainant identity, so the server will not accept the complaint.",
-    sw: r("Kuingia kwako hakuna utambulisho wa mlalamishi uliothibitishwa, kwa hiyo seva haitapokea malalamishi."),
-  },
 
   "intake.error.unauthorized": {
     en: "The server did not accept your sign-in. Sign in again and retry.",
@@ -284,24 +276,26 @@ const STRINGS = {
     en: "The server replied but did not issue a reference, so we cannot confirm your complaint was received. Try again.",
     sw: r("Seva ilijibu lakini haikutoa nambari ya kumbukumbu, kwa hiyo hatuwezi kuthibitisha malalamishi yamepokelewa. Jaribu tena."),
   },
-  "intake.error.crisisNotRegistered": {
-    en: "Your complaint has NOT been registered. The server stopped it because your statement mentions a risk of harm, and showed the message above. Please call for help first. You can then change the statement and send it again.",
-    sw: r(
-      "Malalamishi yako HAYAJASAJILIWA. Seva iliyasimamisha kwa sababu maelezo yako yanataja hatari ya madhara, na ikaonyesha ujumbe ulio juu. Tafadhali piga simu kupata msaada kwanza. Kisha unaweza kubadilisha maelezo na kuyatuma tena.",
-    ),
-  },
   "intake.serverEmergency": { en: "Message from the Commission's server", sw: r("Ujumbe kutoka kwa seva ya Tume") },
 
-  "intake.done.title": { en: "Your complaint form was received", sw: r("Fomu yako ya malalamishi imepokelewa") },
-  "intake.done.reference": { en: "Help Form ID (issued by the server)", sw: r("Nambari ya Fomu (imetolewa na seva)") },
+  "intake.done.title": { en: "Your complaint was registered", sw: r("Malalamishi yako yamesajiliwa") },
+  "intake.done.reference": { en: "Case reference (issued by the server)", sw: r("Nambari ya kesi (imetolewa na seva)") },
   "intake.done.receivedAt": { en: "Received", sw: r("Imepokelewa") },
+  "intake.done.pending": {
+    en: "The Commission is now preparing the formal notice to the advocate. The 14-day response period starts only when that notice is served, so no deadline is shown yet.",
+    sw: r("Tume sasa inaandaa notisi rasmi kwa wakili. Muda wa siku 14 wa kujibu unaanza tu notisi hiyo ikishawasilishwa, kwa hiyo hakuna tarehe ya mwisho inayoonyeshwa bado."),
+  },
+  "intake.done.crisisStored": {
+    en: "Your complaint was saved and a Commission officer has been asked to contact you. If you are in danger, call for help now.",
+    sw: r("Malalamishi yako yamehifadhiwa na afisa wa Tume ameombwa kuwasiliana nawe. Ukiwa hatarini, piga simu kupata msaada sasa."),
+  },
   "intake.done.next": {
-    en: "What happens next: Commission staff review each form. When your complaint is registered you receive a case reference in the form ACC/YYYY/NNNNN.",
-    sw: r("Kinachofuata: Wafanyakazi wa Tume hupitia kila fomu. Malalamishi yako yakisajiliwa utapokea nambari ya kesi ya muundo ACC/YYYY/NNNNN."),
+    en: "What happens next: Commission staff review your complaint and contact you using the reference above.",
+    sw: r("Kinachofuata: Wafanyakazi wa Tume hupitia malalamishi yako na kuwasiliana nawe kwa kutumia nambari iliyo juu."),
   },
   "intake.done.track": {
-    en: "How to track it: once you have your ACC case reference, check its status on this portal or by USSD from any phone (*xxx#). Keep your Help Form ID until then.",
-    sw: r("Jinsi ya kufuatilia: ukishapata nambari ya kesi ya ACC, angalia hali yake kwenye tovuti hii au kwa USSD kutoka simu yoyote (*xxx#). Hifadhi Nambari ya Fomu hadi wakati huo."),
+    en: "How to track it: keep your case reference. Quote it when you call or visit a Commission office.",
+    sw: r("Jinsi ya kufuatilia: hifadhi nambari yako ya kesi. Itaje unapopiga simu au kutembelea ofisi ya Tume."),
   },
   "intake.done.evidence": {
     en: "Add evidence (optional)",
@@ -413,8 +407,14 @@ const STRINGS = {
     en: "Enter the code from the certificate's QR code, or open the link printed on it.",
     sw: r("Weka msimbo kutoka kwa QR ya cheti, au fungua kiungo kilichochapishwa juu yake."),
   },
-  "verify.tokenLabel": { en: "Certificate QR code", sw: r("Msimbo wa QR wa cheti") },
-  "verify.tokenError": { en: "Enter the certificate's QR code.", sw: r("Weka msimbo wa QR wa cheti.") },
+  "verify.tokenLabel": {
+    en: "Certificate serial (e.g. COGS-2026-00097) or QR code",
+    sw: r("Nambari ya cheti (mfano COGS-2026-00097) au msimbo wa QR"),
+  },
+  "verify.tokenError": {
+    en: "Enter the certificate serial or its QR code.",
+    sw: r("Weka nambari ya cheti au msimbo wake wa QR."),
+  },
   "verify.check": { en: "Check certificate", sw: r("Hakiki cheti") },
   "verify.checking": { en: "Checking…", sw: r("Inahakiki…") },
   "verify.state.validDefault": {
@@ -434,25 +434,32 @@ const STRINGS = {
     en: "The Commission's server has no certificate for this code. Check the code, or contact the Commission.",
     sw: r("Seva ya Tume haina cheti cha msimbo huu. Hakiki msimbo, au wasiliana na Tume."),
   },
-  "verify.inconsistent": {
-    en: "The server marked this certificate valid but its expiry date has passed, so it cannot be confirmed.",
-    sw: r("Seva ilionyesha cheti hiki ni halali lakini tarehe yake ya mwisho imepita, kwa hiyo hakiwezi kuthibitishwa."),
-  },
   "verify.name": { en: "Advocate", sw: r("Wakili") },
   "verify.roll": { en: "P.105 roll number", sw: r("Nambari ya orodha P.105") },
   "verify.serial": { en: "Certificate serial", sw: r("Nambari ya cheti") },
   "verify.expires": { en: "Expires", sw: r("Muda unaisha") },
-  "verify.issued": { en: "Issued", sw: r("Kilitolewa") },
-  "verify.lskStatus": { en: "LSK practising status (as reported by the Commission)", sw: r("Hali ya LSK (kama ilivyoripotiwa na Tume)") },
-  "verify.sanction": { en: "Active sanction reference", sw: r("Kumbukumbu ya adhabu inayoendelea") },
   "verify.checkedAt": { en: "Checked at {time} EAT", sw: r("Imehakikiwa saa {time} EAT") },
   "verify.checkedAtUnavailable": {
     en: "Time of check unavailable",
     sw: r("Muda wa uhakiki haupatikani"),
   },
-  "verify.signatureNote": {
-    en: "Signature: the Commission's reply did not state which signatures it checked, so none is claimed here.",
-    sw: r("Uhakiki wa sahihi: jibu la seva halisemi ni sahihi zipi (Ed25519 au ML-DSA) zilizohakikiwa, kwa hiyo hakuna inayodaiwa hapa."),
+  "verify.serverStatus": { en: "Commission's statement", sw: r("Taarifa ya Tume") },
+  "verify.demoBanner": {
+    en: "DEMO DATA: this certificate is synthetic test data, not a real advocate.",
+    sw: r("DATA YA MAJARIBIO: cheti hiki ni data bandia ya majaribio, si wakili halisi."),
+  },
+  "verify.sig.title": { en: "Signature checks", sw: r("Uhakiki wa sahihi") },
+  "verify.sig.ed25519": { en: "Classical signature (Ed25519)", sw: r("Sahihi ya kawaida (Ed25519)") },
+  "verify.sig.mldsa65": { en: "Post-quantum signature (ML-DSA-65)", sw: r("Sahihi ya baada ya quantum (ML-DSA-65)") },
+  "verify.sig.verified": { en: "Verified", sw: r("Imethibitishwa") },
+  "verify.sig.failed": { en: "Failed", sw: r("Imeshindwa") },
+  "verify.sig.unknown": {
+    en: "Could not be checked",
+    sw: r("Haikuweza kuhakikiwa"),
+  },
+  "verify.sig.not_checked": {
+    en: "Not checked (the register has no signature on file)",
+    sw: r("Haijahakikiwa (rejista haina sahihi iliyohifadhiwa)"),
   },
   "verify.shareTitle": { en: "Link to this check", sw: r("Kiungo cha uhakiki huu") },
 
@@ -479,8 +486,12 @@ const STRINGS = {
     sw: r("Unahitaji msaada wa dharura? Piga 1199 (bila malipo, saa 24) au 999."),
   },
   "shell.demo": {
-    en: "Demonstration environment: sample data.",
-    sw: r("Mazingira ya maonyesho: data ya mfano."),
+    en: "Demonstration environment with synthetic data. Do not enter real personal information.",
+    sw: r("Mazingira ya maonyesho yenye data ya kubuni. Usiweke taarifa yoyote ya kibinafsi ya kweli."),
+  },
+  "shell.demoSession": {
+    en: "Demonstration session. All records are synthetic; do not enter real personal data.",
+    sw: r("Kipindi cha maonyesho. Kumbukumbu zote ni za kubuni; usiweke taarifa halisi za kibinafsi."),
   },
   "shell.staffSignIn": { en: "Staff and advocates: sign in", sw: r("Watendaji na mawakili: ingia") },
 
@@ -488,6 +499,10 @@ const STRINGS = {
   "shell.workstation": { en: "Workstation", sw: r("Eneo la kazi") },
   "shell.signIn": { en: "Sign in", sw: r("Ingia") },
   "shell.signOut": { en: "Sign out", sw: r("Toka") },
+  "shell.signOutFailed": {
+    en: "Sign-out did not complete. Try again.",
+    sw: r("Kutoka hakukamilika. Jaribu tena."),
+  },
   "shell.signedIn": { en: "Signed in as {role}", sw: r("Umeingia kama {role}") },
   "shell.noSession": { en: "No staff session", sw: r("Hakuna kipindi cha mtendaji") },
   "shell.demoTools": { en: "Demonstration tools", sw: r("Zana za maonyesho") },
@@ -552,15 +567,36 @@ const STRINGS = {
   },
   "signin.bff": { en: "Continue to sign in", sw: r("Endelea kuingia") },
   "signin.demoLead": {
-    en: "Demonstration sign-in. Choose the role you want to open. Calls to the Commission's systems need an access token, which you can supply below.",
-    sw: r("Kuingia kwa maonyesho. Chagua jukumu unalotaka kufungua. Maombi kwenye mifumo ya Tume yanahitaji tokeni ya ufikiaji, unayoweza kuweka hapa chini."),
+    en: "Demonstration sign-in. Choose a role and enter the shared demonstration passphrase. Every identity here is synthetic.",
+    sw: r("Kuingia kwa maonyesho. Chagua jukumu na uweke neno la siri la maonyesho. Watambulisho wote hapa ni wa kubuni."),
   },
+  "signin.passphrase": { en: "Demonstration passphrase", sw: r("Neno la siri la maonyesho") },
+  "signin.demoNote": {
+    en: "All records in this environment are synthetic. Do not enter real personal data.",
+    sw: r("Kumbukumbu zote katika mazingira haya ni za kubuni. Usiweke taarifa halisi za kibinafsi."),
+  },
+  "signin.signInAs": { en: "Sign in as {role}", sw: r("Ingia kama {role}") },
+  "signin.working": { en: "Signing in…", sw: r("Inaingia…") },
+  "signin.error.passphrase": { en: "That passphrase was not accepted.", sw: r("Neno la siri halikukubaliwa.") },
+  "signin.error.rate": {
+    en: "Too many attempts. Wait a few minutes and try again.",
+    sw: r("Majaribio mengi mno. Subiri dakika chache kisha ujaribu tena."),
+  },
+  "signin.error.unavailable": {
+    en: "Demonstration sign-in is unavailable right now.",
+    sw: r("Kuingia kwa maonyesho hakupatikani sasa hivi."),
+  },
+  "signin.error.generic": { en: "Sign-in did not complete. Try again.", sw: r("Kuingia hakukamilika. Jaribu tena.") },
   "signin.clerk": { en: "Counter clerk", sw: r("Karani wa kaunta") },
   "signin.clerk.body": { en: "Log walk-in complaints at the counter.", sw: r("Andika malalamiko ya wateja kaunta.") },
   "signin.advocate": { en: "Advocate", sw: r("Wakili") },
   "signin.advocate.body": { en: "Answer a complaint count by count.", sw: r("Jibu malalamiko kipengele kwa kipengele.") },
-  "signin.counsel": { en: "State Counsel, mediator or supervisor", sw: r("Wakili wa Serikali, mpatanishi au msimamizi") },
+  "signin.counsel": { en: "State Counsel", sw: r("Wakili wa Serikali") },
   "signin.counsel.body": { en: "Review evidence and record decisions.", sw: r("Kagua ushahidi na uandike maamuzi.") },
+  "signin.mediator": { en: "Mediator", sw: r("Mpatanishi") },
+  "signin.mediator.body": { en: "Open the confidential mediation room.", sw: r("Fungua chumba cha upatanishi cha siri.") },
+  "signin.supervisor": { en: "Supervisor", sw: r("Msimamizi") },
+  "signin.supervisor.body": { en: "Review and approve decisions.", sw: r("Kagua na uidhinishe maamuzi.") },
   "signin.go": { en: "Open", sw: r("Fungua") },
 
   // ---------------------------------------------------------------- workstation gate
@@ -568,6 +604,11 @@ const STRINGS = {
   "workstation.unavailable.body": {
     en: "Staff and advocate services open here once Commission sign-in is connected. Until then, please use a Commission counter.",
     sw: r("Huduma za watendaji na mawakili zitafunguliwa hapa mara kuingia kwa Tume kuunganishwa. Hadi wakati huo, tafadhali tumia kaunta ya Tume."),
+  },
+  "workstation.denied.title": { en: "This page is not open to your role", sw: r("Ukurasa huu haujafunguliwa kwa jukumu lako") },
+  "workstation.denied.body": {
+    en: "Your session role ({role}) cannot open this workstation. If you believe this is wrong, contact the Commission's system administrator.",
+    sw: r("Jukumu la kipindi chako ({role}) haliwezi kufungua eneo hili la kazi. Ikiwa unaona hii si sahihi, wasiliana na msimamizi wa mfumo wa Tume."),
   },
 
   // ---------------------------------------------------------------- demo token bar
@@ -590,7 +631,6 @@ const STRINGS = {
   "sync.now": { en: "Sync now" },
   "sync.syncing": { en: "Syncing…" },
   "sync.result": { en: "Synced {synced}, still queued {left}" },
-  "sync.needsToken": { en: "Queued records need a staff token to sync." },
   "sync.blocked": { en: "Another tab is already syncing." },
 
   // ---------------------------------------------------------------- triage
@@ -624,17 +664,11 @@ const STRINGS = {
   },
   "triage.serverRejected": { en: "The server rejected the record: {detail}. It was not queued." },
   "triage.crisis": {
-    en: "The server's crisis guard stopped this record and it was NOT registered. Server message: {message}",
-  },
-  "triage.noToken": {
-    en: "No staff token. The record will be saved on this terminal and synced once a token is set.",
-  },
-  "triage.identityNote": {
-    en: "A walk-in record needs the complainant's own sign-in, which a counter terminal cannot provide. The record is kept on this device until the Commission can register it.",
+    en: "Registered and flagged for the Senior Duty Officer: the statement mentions a risk of harm. Give the complainant the helpline now (Kenya Red Cross {helpline}; emergency {emergency}). Server message: {message}",
   },
   "triage.sticker": { en: "Folder sticker" },
   "triage.stickerPending": { en: "PENDING: not an official number" },
-  "triage.stickerServer": { en: "Help Form number, issued when the Commission registers the complaint." },
+  "triage.stickerServer": { en: "Case reference, issued by the Commission's server." },
   "triage.printSticker": { en: "Print sticker" },
   "triage.reprintAfterSync": {
     en: "After it syncs, reprint the sticker with the server-issued Help Form ID.",
@@ -781,6 +815,7 @@ const STRINGS = {
   "kpis.title": { en: "Quarterly scorecard" },
   "kpis.subtitle": { en: "Aggregate figures only. No personal data." },
   "kpis.live": { en: "Live from the Commission's scorecard service" },
+  "kpis.demo": { en: "Demonstration data", sw: r("Data ya majaribio") },
   "kpis.cached": { en: "Cached snapshot, not live · {period}" },
   "kpis.cachedReason": {
     en: "The Commission's scorecard service could not be reached, so this snapshot may be older than the current quarter.",
@@ -789,6 +824,15 @@ const STRINGS = {
   "kpis.tableCaption": { en: "All quarterly indicators returned by the scorecard service", sw: r("Viashiria vyote vya robo mwaka vilivyorudishwa na huduma ya alama") },
   "kpis.columnIndicator": { en: "Indicator", sw: r("Kiashiria") },
   "kpis.columnValue": { en: "Value", sw: r("Thamani") },
+  "kpis.asOf": { en: "Figures as of {time} EAT" },
+  "kpis.counties.title": { en: "Complaints by county" },
+  "kpis.counties.note": {
+    en: "To protect privacy, any county with fewer than 5 complaints is hidden ({count} hidden in this view).",
+  },
+  "kpis.counties.caption": { en: "Complaints by county, with small counts hidden for privacy" },
+  "kpis.counties.county": { en: "County" },
+  "kpis.counties.complaints": { en: "Complaints" },
+  "kpis.counties.hidden": { en: "Fewer than 5 (hidden)" },
   "kpi.active_running_files": { en: "Active running files" },
   "kpi.walkin_counter_logs": { en: "Walk-in counter logs" },
   "kpi.total_registered_complaints": { en: "Registered complaints" },
@@ -805,6 +849,92 @@ const STRINGS = {
   "kpi.active_strikeoffs_count": { en: "Active strike-offs" },
   "kpi.outreach_events_count": { en: "Outreach events" },
   "kpi.outreach_students_reached": { en: "Students reached by outreach" },
+
+  // ---------------------------------------------------------------- public tracker & receipt code
+  "shell.track": { en: "Track a complaint", sw: r("Fuatilia malalamiko") },
+  "gateway.track.title": { en: "Track a complaint", sw: r("Fuatilia malalamiko") },
+  "gateway.track.body": {
+    en: "Check the current stage of a complaint using your reference number and tracking code.",
+    sw: r("Angalia hatua ya sasa ya malalamiko kwa kutumia nambari ya kumbukumbu na msimbo wa ufuatiliaji."),
+  },
+  "gateway.track.action": { en: "Check complaint stage", sw: r("Angalia hatua") },
+  "intake.done.trackingCode": { en: "Tracking code (shown once)", sw: r("Msimbo wa ufuatiliaji (unaonyeshwa mara moja)") },
+  "intake.done.trackingKeepSafe": {
+    en: "Keep this tracking code safe or print this receipt. It is not stored in our database and will not be shown again.",
+    sw: r("Hifadhi msimbo huu wa ufuatiliaji kwa usalama au uchapishe stakabadhi hii. Hauhifadhiwi kwenye hifadhidata yetu na hautaonyeshwa tena."),
+  },
+  "track.title": { en: "Track a complaint", sw: r("Fuatilia malalamiko") },
+  "track.subtitle": {
+    en: "Enter your complaint reference number and the tracking code from your receipt.",
+    sw: r("Weka nambari ya kumbukumbu ya malalamiko na msimbo wa ufuatiliaji kutoka kwenye stakabadhi yako."),
+  },
+  "track.refLabel": { en: "Complaint reference", sw: r("Nambari ya kumbukumbu") },
+  "track.refHint": { en: "For example, ACC/2026/00001", sw: r("Kwa mfano, ACC/2026/00001") },
+  "track.codeLabel": { en: "Tracking code", sw: r("Msimbo wa ufuatiliaji") },
+  "track.codeHint": { en: "The 10-character code from your receipt (for example, K7M2-9QXD-4H)", sw: r("Msimbo wa herufi 10 kutoka kwenye stakabadhi yako") },
+  "track.submit": { en: "Check status", sw: r("Angalia hali") },
+  "track.checking": { en: "Checking…", sw: r("Inaangalia…") },
+  "track.errors.missingRef": { en: "Enter your complaint reference number.", sw: r("Weka nambari ya kumbukumbu.") },
+  "track.errors.missingCode": { en: "Enter your tracking code.", sw: r("Weka msimbo wa ufuatiliaji.") },
+  "track.errors.notFound": {
+    en: "We could not match that reference number and tracking code. Check both values and try again.",
+    sw: r("Hatukuweza kulinganisha nambari hiyo ya kumbukumbu na msimbo wa ufuatiliaji. Hakikisha zote mbili na ujaribu tena."),
+  },
+  "track.errors.rateLimit": {
+    en: "Too many checks from this connection. Please wait a moment and try again.",
+    sw: r("Majaribio mengi mno kutoka kwa muunganisho huu. Tafadhali subiri kidogo na ujaribu tena."),
+  },
+  "track.errors.unavailable": {
+    en: "The complaint tracker is temporarily unavailable. Please try again shortly.",
+    sw: r("Kifuatiliaji cha malalamiko hakipatikani kwa muda. Tafadhali jaribu tena baadaye."),
+  },
+  "track.result.stage": { en: "Current stage", sw: r("Hatua ya sasa") },
+  "track.result.enteredAt": { en: "Stage updated", sw: r("Hatua ilisasishwa") },
+  "track.result.nextStep": { en: "Next step", sw: r("Hatua inayofuata") },
+  "track.stage.RECEIVED": { en: "Received", sw: r("Imepokelewa") },
+  "track.stage.PRELIMINARY_INQUIRY": { en: "Preliminary inquiry", sw: r("Uchunguzi wa awali") },
+  "track.stage.IHADR_MEDIATION": { en: "IHADR mediation", sw: r("Usuluhishi wa IHADR") },
+  "track.stage.TRIBUNAL_PROSECUTION": { en: "Disciplinary Tribunal", sw: r("Mahakama ya Nidhamu") },
+  "track.stage.CLOSED": { en: "Closed", sw: r("Imefungwa") },
+  "track.next.received": {
+    en: "Your complaint is registered and queued for initial review by the Commission.",
+    sw: r("Malalamiko yako yamesajiliwa na yanasubiri ukaguzi wa awali na Tume."),
+  },
+  "track.next.preliminaryInquiry": {
+    en: "The Commission is conducting a preliminary inquiry under Section 53 of the Advocates Act.",
+    sw: r("Tume inafanya uchunguzi wa awali chini ya Kifungu cha 53 cha Sheria ya Mawakili."),
+  },
+  "track.next.ihadrMediation": {
+    en: "The matter is in In-House Alternative Dispute Resolution (IHADR) mediation.",
+    sw: r("Suala hili liko katika usuluhishi wa ndani wa IHADR."),
+  },
+  "track.next.tribunalProsecution": {
+    en: "The matter has been referred to the Advocates Disciplinary Tribunal.",
+    sw: r("Suala hili limepelekwa mbele ya Mahakama ya Nidhamu ya Mawakili."),
+  },
+  "track.next.closed": {
+    en: "Proceedings on this file have concluded at the Commission.",
+    sw: r("Shughuli za faili hili zimekamilika katika Tume."),
+  },
+
+  // ---------------------------------------------------------------- workstation: s.53 service
+  "cases.service.title": { en: "Record service of notice (Section 53)" },
+  "cases.service.roleNotice": { en: "Only State Counsel (COUNSEL) or SUPERVISOR may record Section 53 service." },
+  "cases.service.servedAt": { en: "Date and time served (local EAT)" },
+  "cases.service.method": { en: "Service method" },
+  "cases.service.methodEmail": { en: "Email" },
+  "cases.service.methodPost": { en: "Registered post" },
+  "cases.service.methodPersonal": { en: "Personal service" },
+  "cases.service.proofRef": { en: "Proof reference (waybill, email message ID, or affidavit ref)" },
+  "cases.service.confirm": { en: "I confirm the notice was served on the date and by the method above." },
+  "cases.service.submit": { en: "Record service of notice" },
+  "cases.service.submitting": { en: "Recording service…" },
+  "cases.service.errors.complaintId": { en: "Enter a valid complaint UUID in the case loader above." },
+  "cases.service.errors.servedAt": { en: "Enter a valid date and time of service." },
+  "cases.service.errors.proofRef": { en: "Enter a proof reference (up to 256 characters)." },
+  "cases.service.errors.confirm": { en: "Tick the confirmation box before recording service." },
+  "cases.service.recorded": { en: "Service recorded · s.53 due {due}" },
+  "cases.service.conflict": { en: "Service was already recorded and cannot be overwritten." },
 } as const satisfies Record<string, Entry>;
 
 export type StringKey = keyof typeof STRINGS;

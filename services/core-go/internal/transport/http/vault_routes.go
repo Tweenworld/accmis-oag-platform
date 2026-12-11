@@ -140,20 +140,20 @@ func RegisterVaultRoutes(
 	})
 
 	// 2. Zero-Download Watermarked Canvas Tile Stream (R29, R31)
+	resolver := clientIPResolverFromEnv()
 	huma.Register(api, huma.Operation{
 		OperationID: "render-dlp-tile",
 		Security:    actorSecurity(),
-		Middlewares: huma.Middlewares{auth.requireActor(api, true)},
+		Middlewares: huma.Middlewares{auth.requireActor(api, true), resolver.Middleware},
 		Method:      http.MethodGet,
 		Path:        "/api/v1/workbench/complaints/{complaintId}/tiles",
 		Summary:     "Render 512x512 PNG canvas tile with Staff-ID/IP/EAT canary watermark",
 	}, func(ctx context.Context, in *struct {
-		ComplaintID  string `path:"complaintId" format:"uuid"`
-		WormKey      string `query:"worm_key" required:"true"`
-		Page         int32  `query:"page" default:"1" minimum:"1"`
-		TileX        int32  `query:"tile_x" default:"0" minimum:"0"`
-		TileY        int32  `query:"tile_y" default:"0" minimum:"0"`
-		ForwardedFor string `header:"X-Forwarded-For"`
+		ComplaintID string `path:"complaintId" format:"uuid"`
+		WormKey     string `query:"worm_key" required:"true"`
+		Page        int32  `query:"page" default:"1" minimum:"1"`
+		TileX       int32  `query:"tile_x" default:"0" minimum:"0"`
+		TileY       int32  `query:"tile_y" default:"0" minimum:"0"`
 	}) (*struct {
 		CacheControl string `header:"Cache-Control"`
 		Body         struct {
@@ -200,7 +200,7 @@ func RegisterVaultRoutes(
 			TileSizePx:     512,
 			ViewerStaffId:  actor.Subject,
 			ViewerFullName: actor.Role,
-			ViewerIpAddr:   in.ForwardedFor,
+			ViewerIpAddr:   clientKey(ctx),
 			RenderedAtEat:  time.Now().In(eatZone).Format(time.RFC3339),
 		})
 		if err != nil {

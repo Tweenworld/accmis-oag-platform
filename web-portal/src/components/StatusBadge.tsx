@@ -4,6 +4,7 @@ import {
   CalendarX2,
   CheckCircle2,
   CircleHelp,
+  CircleSlash,
   Clock3,
   CloudOff,
   Lock,
@@ -23,6 +24,7 @@ export type StatusState =
   | "expired"
   | "notFound"
   | "unknown"
+  | "notChecked"
   | "privileged"
   | "offline"
   | "online"
@@ -38,6 +40,7 @@ const STYLES: Record<StatusState, { icon: Icon; className: string }> = {
   expired: { icon: CalendarX2, className: "border-crimson bg-crimson-tint text-crimson" },
   notFound: { icon: SearchX, className: "border-strong bg-surface text-ink" },
   unknown: { icon: CircleHelp, className: "border-strong bg-surface text-ink" },
+  notChecked: { icon: CircleSlash, className: "border-strong bg-surface text-ink" },
   pending: { icon: Clock3, className: "border-strong bg-surface text-ink" },
   privileged: { icon: Lock, className: "border-amber bg-amber-tint text-amber" },
   offline: { icon: CloudOff, className: "border-offline bg-offline-tint text-offline" },

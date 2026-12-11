@@ -135,35 +135,51 @@ components:
 
     CoGSVerificationResult:
       type: object
-      required: [valid, certificate_serial, p105_roll_number, lsk_practising_status, issued_at_utc, expires_at_utc]
+      required: [verdict, checked_at, ed25519, mldsa65, is_demo, status_text]
       properties:
-        valid:
-          type: boolean
-        certificate_serial:
+        verdict:
+          type: string
+          enum: [valid, expired, sanctioned, not_valid, not_found, unavailable]
+        serial:
           type: string
           pattern: '^COGS-\d{4}-\d{5}$'
-        p105_roll_number:
+        advocate_name:
           type: string
-        advocate_full_name:
+        roll_number:
           type: string
-        lsk_practising_status:
-          type: string
-        active_sanction_dtc:
-          type: [string, "null"]
-        issued_at_utc:
+        expires_at:
           type: string
           format: date-time
-        expires_at_utc:
+        checked_at:
           type: string
           format: date-time
+        ed25519:
+          $ref: "#/components/schemas/CoGSSignatureState"
+        mldsa65:
+          $ref: "#/components/schemas/CoGSSignatureState"
+        is_demo:
+          type: boolean
+          description: True when the row is demonstration data loaded by `make seed-demo`.
+        status_text:
+          type: string
+        retryable:
+          type: boolean
+          description: Only present with `unavailable`; false means a retry cannot help.
+
+    CoGSSignatureState:
+      type: string
+      enum: [verified, failed, unknown, not_checked]
+      description: >
+        `not_checked` means no signature is on file for this row; `unknown` means a check
+        was attempted but could not be decided (for example, the vault is unreachable).
 
     HelpFormIntakeRequest:
       type: object
-      required: [intake_channel, county_code, complainant_id_hash, complainant_pii_enc_b64, narrative_text, narrative_language]
+      required: [county_code, narrative_text]
       properties:
         intake_channel:
           type: string
-          enum: [ECITIZEN, WALK_IN, VOICE_KIOSK, EMAIL, USSD, SUA_SPONTE]
+          description: Ignored by server; channel is derived from verified token claims.
         county_code:
           type: integer
           minimum: 1
@@ -171,23 +187,30 @@ components:
         office_region_id:
           type: string
           default: NAIROBI_HQ
-        complainant_id_hash:
-          description: Compatibility field. Storage and quota use the verified bearer token’s issuer-managed complainant_id_hash (64 hexadecimal characters).
+        complainant_id:
           type: string
-          minLength: 64
-          maxLength: 64
-        complainant_pii_enc_b64:
-          type: string
-        is_whistleblower_protected:
-          type: boolean
-          default: false
-        is_pauperis_waiver_approved:
-          type: boolean
-          default: false
+          maxLength: 32
         narrative_text:
           type: string
+          maxLength: 20000
         narrative_language:
           type: string
+          enum: [en, sw, sheng, ksl]
+          default: en
+        incident_date:
+          type: string
+          format: date
+        respondent_advocate_id:
+          type: string
+          format: uuid
+        captured_at:
+          type: string
+          format: date-time
+          description: Unverified client claim for offline capture timestamp.
+        captured_by_claimed:
+          type: string
+          maxLength: 160
+          description: Unverified client claim for offline capture actor.
           enum: [en, sw, sheng, ksl]
         citizen_readback_confirmed_at:
           type: [string, "null"]
@@ -195,22 +218,33 @@ components:
 
     HelpFormIntakeResponse:
       type: object
-      required: [help_form_id, crisis_flag, is_vexatious_flagged, created_at_utc]
+      required: [help_form_id, registration_state, crisis_flag]
       properties:
         help_form_id:
           type: string
           format: uuid
+        complaint_id:
+          type: string
+          format: uuid
+        acc_ref_number:
+          type: string
+        tracking_reference:
+          type: string
+        tracking_code:
+          type: string
+        section53_due_at:
+          type: string
+          format: date-time
+        registration_state:
+          type: string
         crisis_flag:
           type: string
           enum: [NONE, SELF_HARM_ALERT, VIOLENCE_THREAT]
         helpline_number:
-          type: [string, "null"]
-          example: "1199"
-        is_vexatious_flagged:
-          type: boolean
-        created_at_utc:
           type: string
-          format: date-time
+          example: "1199"
+        emergency_message:
+          type: string
 
     EvidenceSealResponse:
       type: object
@@ -254,6 +288,222 @@ components:
             type: string
             format: uuid
 
+    AdvocateCaseSummary:
+      type: object
+      required: [complaint_id, acc_ref_number, current_state, served_at, is_demo]
+      properties:
+        complaint_id:
+          type: string
+          format: uuid
+        acc_ref_number:
+          type: string
+        current_state:
+          type: string
+        served_at:
+          type: string
+          format: date-time
+        section53_due_at:
+          type: string
+          format: date-time
+        is_demo:
+          type: boolean
+
+    AdvocateCaseCount:
+      type: object
+      required: [allegation_id, count_number, soppec_code, claimed_currency, claimed_amount]
+      properties:
+        allegation_id:
+          type: string
+          format: uuid
+        count_number:
+          type: integer
+        soppec_code:
+          type: string
+        claimed_currency:
+          type: string
+        claimed_amount:
+          $ref: "#/components/schemas/DecimalMoney"
+
+    AdvocateNarrative:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [REDACTED, NOT_REQUIRED, WITHHELD]
+        text:
+          type: string
+        replacement_count:
+          type: integer
+        withheld_reason:
+          type: string
+
+    SafeHarborMonthsRange:
+      type: object
+      required: [min_months, max_months, setting_status]
+      properties:
+        min_months:
+          type: integer
+        max_months:
+          type: integer
+        setting_status:
+          type: string
+
+    AdvocateCaseDetail:
+      type: object
+      required:
+        - complaint_id
+        - acc_ref_number
+        - current_state
+        - served_at
+        - server_time
+        - is_past_due
+        - counts
+        - alleged_principal_kes
+        - has_non_kes_counts
+        - narrative
+        - latest_reply_version
+        - safe_harbor_months
+        - is_demo
+      properties:
+        complaint_id:
+          type: string
+          format: uuid
+        acc_ref_number:
+          type: string
+        current_state:
+          type: string
+        served_at:
+          type: string
+          format: date-time
+        section53_due_at:
+          type: string
+          format: date-time
+        server_time:
+          type: string
+          format: date-time
+        is_past_due:
+          type: boolean
+        counts:
+          type: array
+          items:
+            $ref: "#/components/schemas/AdvocateCaseCount"
+        alleged_principal_kes:
+          $ref: "#/components/schemas/DecimalMoney"
+        has_non_kes_counts:
+          type: boolean
+        narrative:
+          $ref: "#/components/schemas/AdvocateNarrative"
+        latest_reply_version:
+          type: integer
+        safe_harbor_months:
+          $ref: "#/components/schemas/SafeHarborMonthsRange"
+        is_demo:
+          type: boolean
+
+    AdvocateReplyCountInput:
+      type: object
+      required: [allegation_id, respondent_plea_posture, respondent_reply_text]
+      properties:
+        allegation_id:
+          type: string
+          format: uuid
+        respondent_plea_posture:
+          type: string
+          enum:
+            - ADMIT_AND_PROPOSE_SETTLEMENT
+            - DENY_WITH_SUBSTANTIVE_DEFENCE
+            - PLEAD_FEE_DISPUTE_TAXATION
+            - PRELIMINARY_OBJECTION
+        respondent_reply_text:
+          type: string
+          minLength: 1
+          maxLength: 20000
+        exhibit_labels:
+          type: array
+          maxItems: 20
+          items:
+            type: string
+
+    AdvocateSafeHarborInput:
+      type: object
+      required: [total_kes, months]
+      properties:
+        total_kes:
+          $ref: "#/components/schemas/DecimalMoney"
+        months:
+          type: integer
+        client_schedule_kes:
+          type: array
+          maxItems: 120
+          items:
+            $ref: "#/components/schemas/DecimalMoney"
+
+    AdvocateReplyRequest:
+      type: object
+      required: [counts]
+      properties:
+        counts:
+          type: array
+          minItems: 1
+          maxItems: 13
+          items:
+            $ref: "#/components/schemas/AdvocateReplyCountInput"
+        safe_harbor:
+          $ref: "#/components/schemas/AdvocateSafeHarborInput"
+
+    AdvocateSafeHarborResult:
+      type: object
+      required:
+        - proposal_id
+        - status
+        - total_kes
+        - months
+        - schedule_kes
+        - alleged_principal_kes
+        - total_differs_from_alleged_principal
+      properties:
+        proposal_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+        total_kes:
+          $ref: "#/components/schemas/DecimalMoney"
+        months:
+          type: integer
+        schedule_kes:
+          type: array
+          items:
+            $ref: "#/components/schemas/DecimalMoney"
+        alleged_principal_kes:
+          $ref: "#/components/schemas/DecimalMoney"
+        total_differs_from_alleged_principal:
+          type: boolean
+
+    AdvocateReplyResponse:
+      type: object
+      required: [reply_id, complaint_id, version, is_late, submitted_at]
+      properties:
+        reply_id:
+          type: string
+          format: uuid
+        complaint_id:
+          type: string
+          format: uuid
+        version:
+          type: integer
+        is_late:
+          type: boolean
+        submitted_at:
+          type: string
+          format: date-time
+        section53_due_at:
+          type: string
+          format: date-time
+        safe_harbor:
+          $ref: "#/components/schemas/AdvocateSafeHarborResult"
+
     CoGSApplyRequest:
       type: object
       required: [advocate_id, ecitizen_payment_ref]
@@ -266,15 +516,97 @@ components:
 
     IHADRNoteRequest:
       type: object
-      required: [without_prejudice_notes_enc_b64, session_outcome]
+      required: [note_text, session_outcome]
       properties:
-        without_prejudice_notes_enc_b64:
+        note_text:
           type: string
+          minLength: 1
+          maxLength: 20000
         settlement_offer_kes:
           $ref: "#/components/schemas/DecimalMoney"
         session_outcome:
           type: string
           enum: [IN_PROGRESS, SETTLED, IMPASSE]
+
+    IHADRNoteItem:
+      type: object
+      required:
+        - note_id
+        - complaint_id
+        - mediator_officer_id
+        - session_date
+        - session_outcome
+        - note_text
+        - key_version
+        - created_by_sub
+        - created_at
+        - is_demo
+      properties:
+        note_id:
+          type: string
+          format: uuid
+        complaint_id:
+          type: string
+          format: uuid
+        mediator_officer_id:
+          type: string
+          format: uuid
+        session_date:
+          type: string
+          format: date-time
+        session_outcome:
+          type: string
+          enum: [IN_PROGRESS, SETTLED, IMPASSE]
+        settlement_offer_kes:
+          $ref: "#/components/schemas/DecimalMoney"
+        note_text:
+          type: string
+        key_version:
+          type: string
+        created_by_sub:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        is_demo:
+          type: boolean
+
+    WorkbenchCaseItem:
+      type: object
+      required:
+        - complaint_id
+        - acc_ref_number
+        - current_state
+        - security_tier
+        - office_region_id
+        - coi_attestation_signed
+        - is_demo
+      properties:
+        complaint_id:
+          type: string
+          format: uuid
+        acc_ref_number:
+          type: string
+        current_state:
+          type: string
+        security_tier:
+          type: string
+        office_region_id:
+          type: string
+        served_at:
+          type: string
+          format: date-time
+        section53_due_at:
+          type: string
+          format: date-time
+        coi_attestation_signed:
+          type: boolean
+        respondent_name:
+          type: string
+        respondent_roll_number:
+          type: string
+        is_demo:
+          type: boolean
 
     RecoveryLedgerEntryRequest:
       type: object
@@ -413,19 +745,50 @@ paths:
                 items:
                   $ref: "#/components/schemas/AdvocateSearchResult"
 
-  /public/verify-cogs/{token}:
+  /public/cogs/verify:
     get:
-      summary: Verify hybrid post-quantum CoGS CBOR QR token (R08)
+      summary: Public Certificate of Good Standing verification by serial or QR token (R08)
+      description: >
+        Provide exactly one of `serial` or `token`. `unavailable` (HTTP 503) means the
+        check could not be completed and is never reported as `not_valid`. Signature
+        states are `verified`, `failed`, `unknown` (a check was attempted but could not
+        be decided) and `not_checked` (the register holds no signature for this row).
       security: []
       parameters:
-        - name: token
-          in: path
-          required: true
+        - name: serial
+          in: query
+          required: false
           schema:
             type: string
+            maxLength: 32
+            pattern: '^COGS-\d{4}-\d{5}$'
+        - name: token
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 4096
       responses:
         "200":
           description: Verification outcome
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CoGSVerificationResult"
+        "400":
+          description: Neither serial nor token supplied, or both supplied (RFC 9457)
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "429":
+          description: Verification rate limit exceeded (RFC 9457)
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "503":
+          description: Verification temporarily unavailable; verdict is unavailable and retryable is true
           content:
             application/json:
               schema:
@@ -501,7 +864,37 @@ paths:
               schema:
                 $ref: "#/components/schemas/EvidenceSealResponse"
 
-  /advocate/complaints/{complaintId}/reply:
+  /advocate/cases:
+    get:
+      summary: List served complaints scoped to the authenticated advocate roll (Slice 3b)
+      responses:
+        "200":
+          description: Served complaints for the advocate
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [cases]
+                properties:
+                  cases:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/AdvocateCaseSummary"
+
+  /advocate/cases/{complaintId}:
+    get:
+      summary: Retrieve served case counts, server deadline, and whistleblower-redacted narrative
+      parameters:
+        - $ref: "#/components/parameters/ComplaintIdPath"
+      responses:
+        "200":
+          description: Served case detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdvocateCaseDetail"
+
+  /advocate/cases/{complaintId}/reply:
     post:
       summary: Structured count-by-count respondent advocate reply (R41)
       parameters:
@@ -512,17 +905,14 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/RespondentCountReplyRequest"
+              $ref: "#/components/schemas/AdvocateReplyRequest"
       responses:
-        "200":
-          description: Reply recorded
+        "201":
+          description: Reply recorded (new append-only version)
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  status:
-                    type: string
+                $ref: "#/components/schemas/AdvocateReplyResponse"
 
   /cogs/apply:
     post:
@@ -565,22 +955,52 @@ paths:
                     type: string
                     format: date-time
 
+  /workbench/cases:
+    get:
+      summary: List workbench cases (COUNSEL, MEDIATOR, SUPERVISOR; excludes ethical-wall files unless caller is on panel)
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 50
+            minimum: 1
+            maximum: 200
+      responses:
+        "200":
+          description: Workbench case list
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [cases]
+                properties:
+                  cases:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/WorkbenchCaseItem"
+
   /workbench/complaints/{complaintId}/ihadr-notes:
     get:
-      summary: Read IHADR Without Prejudice notes (Kernel RLS enforced) (R06)
+      summary: Read and decrypt IHADR Without Prejudice notes (MEDIATOR and AUDITOR only; Kernel RLS enforced) (R06)
       parameters:
         - $ref: "#/components/parameters/ComplaintIdPath"
       responses:
         "200":
-          description: Mediation notes (0 rows for non-mediators/non-auditors)
+          description: Decrypted mediation notes (uniform 403 for non-mediators/non-auditors)
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  type: object
+                type: object
+                required: [notes]
+                properties:
+                  notes:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/IHADRNoteItem"
     post:
-      summary: Record IHADR Without Prejudice session note (MEDIATOR only) (R06)
+      summary: Record append-only envelope-encrypted IHADR note (MEDIATOR only) (R06)
       parameters:
         - $ref: "#/components/parameters/ComplaintIdPath"
         - $ref: "#/components/parameters/IdempotencyKey"
@@ -596,7 +1016,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
+                $ref: "#/components/schemas/IHADRNoteItem"
 
   /workbench/complaints/{complaintId}/tiles/{evidenceId}/{page}/{tileX}/{tileY}:
     get:
@@ -836,3 +1256,194 @@ paths:
             application/json:
               schema:
                 type: object
+
+  /public/complaints/track:
+    post:
+      summary: Public minimal complaint stage lookup using reference and derived tracking code
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ref, code]
+              properties:
+                ref:
+                  type: string
+                  minLength: 3
+                  maxLength: 64
+                code:
+                  type: string
+                  minLength: 6
+                  maxLength: 32
+      responses:
+        "200":
+          description: Minimal public stage
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [stage, stage_entered_at, next_step, is_demo]
+                properties:
+                  stage:
+                    type: string
+                    enum: [RECEIVED, PRELIMINARY_INQUIRY, IHADR_MEDIATION, TRIBUNAL_PROSECUTION, CLOSED]
+                  stage_entered_at:
+                    type: string
+                    format: date-time
+                  next_step:
+                    type: string
+                  is_demo:
+                    type: boolean
+        "404":
+          description: Invalid reference or tracking code
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "429":
+          description: Rate limit exceeded
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+
+  /workbench/complaints/{complaintId}/record-service:
+    post:
+      summary: Record first confirmed service of Section 53 notice (COUNSEL or SUPERVISOR)
+      security:
+        - KeycloakBearer: []
+      parameters:
+        - name: complaintId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [served_at, service_method, proof_reference]
+              properties:
+                served_at:
+                  type: string
+                  format: date-time
+                service_method:
+                  type: string
+                  enum: [EMAIL, REGISTERED_POST, PERSONAL_SERVICE]
+                proof_reference:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+      responses:
+        "200":
+          description: Service recorded
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [complaint_id, acc_ref_number, served_at, service_method, proof_reference, recorded_by, recorded_at, response_days, section53_due_at]
+                properties:
+                  complaint_id:
+                    type: string
+                    format: uuid
+                  acc_ref_number:
+                    type: string
+                  served_at:
+                    type: string
+                    format: date-time
+                  service_method:
+                    type: string
+                    enum: [EMAIL, REGISTERED_POST, PERSONAL_SERVICE]
+                  proof_reference:
+                    type: string
+                  recorded_by:
+                    type: string
+                  recorded_at:
+                    type: string
+                    format: date-time
+                  response_days:
+                    type: integer
+                  section53_due_at:
+                    type: string
+                    format: date-time
+        "409":
+          description: Service already recorded
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+
+  /workbench/complaints/{complaintId}/correct-service:
+    post:
+      summary: Supervisor MFA correction of recorded Section 53 service details
+      security:
+        - KeycloakBearer: []
+      parameters:
+        - name: complaintId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [served_at, service_method, proof_reference, reason]
+              properties:
+                served_at:
+                  type: string
+                  format: date-time
+                service_method:
+                  type: string
+                  enum: [EMAIL, REGISTERED_POST, PERSONAL_SERVICE]
+                proof_reference:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                reason:
+                  type: string
+                  minLength: 5
+                  maxLength: 500
+      responses:
+        "200":
+          description: Service corrected
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [complaint_id, acc_ref_number, served_at, service_method, proof_reference, recorded_by, recorded_at, response_days, section53_due_at]
+                properties:
+                  complaint_id:
+                    type: string
+                    format: uuid
+                  acc_ref_number:
+                    type: string
+                  served_at:
+                    type: string
+                    format: date-time
+                  service_method:
+                    type: string
+                    enum: [EMAIL, REGISTERED_POST, PERSONAL_SERVICE]
+                  proof_reference:
+                    type: string
+                  recorded_by:
+                    type: string
+                  recorded_at:
+                    type: string
+                    format: date-time
+                  response_days:
+                    type: integer
+                  section53_due_at:
+                    type: string
+                    format: date-time

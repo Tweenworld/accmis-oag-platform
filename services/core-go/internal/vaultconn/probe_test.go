@@ -28,7 +28,7 @@ func TestReadyChecksAuthenticatedTransport(t *testing.T) {
 	server := grpc.NewServer(grpc.Creds(credentials.NewTLS(&tls.Config{Certificates: []tls.Certificate{cert}, ClientAuth: tls.RequireAnyClientCert})))
 	hs := health.NewServer()
 	pb.RegisterHealthServer(server, hs)
-	go server.Serve(lis)
+	go func() { _ = server.Serve(lis) }()
 	t.Cleanup(server.Stop)
 	for _, tc := range []struct{ clientCert, serving, want bool }{{true, true, true}, {true, false, false}, {false, true, false}} {
 		state := pb.HealthCheckResponse_NOT_SERVING
@@ -47,7 +47,7 @@ func TestReadyChecksAuthenticatedTransport(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 		got := Ready(ctx, conn)
 		cancel()
-		conn.Close()
+		_ = conn.Close()
 		if got != tc.want {
 			t.Errorf("client cert=%v serving=%v: got %v", tc.clientCert, tc.serving, got)
 		}

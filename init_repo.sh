@@ -21,7 +21,7 @@ touch \
   contracts/openapi/accmis-v1.yaml contracts/proto/vault.proto \
   db/migrations/{001_init_schema.sql,002_quarterly_views.sql} \
   db/queries/{complaints.sql,cogs_sanctions.sql,ledger_audit.sql} \
-  db/seed/003_kenya_baseline.sql \
+  db/reference/003_kenya_baseline.sql \
   services/core-go/{Dockerfile,go.mod,sqlc.yaml} \
   services/core-go/cmd/{api,worker}/main.go \
   services/core-go/internal/db/rls_tx.go \

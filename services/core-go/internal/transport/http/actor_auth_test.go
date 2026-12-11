@@ -14,6 +14,9 @@ import (
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
 	"github.com/go-chi/chi/v5"
 	jose "github.com/go-jose/go-jose/v4"
+
+	"accmis-oag-platform/core-go/internal/db"
+	"accmis-oag-platform/core-go/internal/identity"
 )
 
 const (
@@ -203,28 +206,57 @@ func TestSubpoenaApprovalBinding(t *testing.T) {
 	}
 }
 
-func TestIntakeRequiresVerifiedIdentityAfterCrisisCheck(t *testing.T) {
-	auth, token := testActorAuth(t)
+func TestIntakeRequiresIdempotencyKeyAndConfiguredDatabase(t *testing.T) {
+	auth, _ := testActorAuth(t)
 	router := chi.NewMux()
 	api := humachi.New(router, huma.DefaultConfig("test", "1"))
-	RegisterRoutes(api, nil, auth)
-	for _, tc := range []struct {
-		narrative           string
-		unexpectedHashClaim bool
-		want                int
-	}{
-		{"request advice", false, 401}, {"request advice", true, 403}, {"want to die", false, 201},
-	} {
-		body := `{"intake_channel":"ECITIZEN","office_region_id":"NAIROBI_HQ","narrative_language":"en","county_code":1,"complainant_id_hash":"` + strings.Repeat("a", 64) + `","narrative_text":"` + tc.narrative + `"}`
-		req := httptest.NewRequest("POST", "/api/v1/complaints/intake", strings.NewReader(body))
-		req.Header.Set("Content-Type", "application/json")
-		if tc.unexpectedHashClaim {
-			req.Header.Set("Authorization", "Bearer "+token(map[string]any{"complainant_id_hash": "invalid"}, false))
-		}
-		w := httptest.NewRecorder()
-		router.ServeHTTP(w, req)
-		if w.Code != tc.want {
-			t.Errorf("%s: got %d, want %d: %s", tc.narrative, w.Code, tc.want, w.Body)
-		}
+
+	hasher, err := identity.NewComplainantHasher("a-test-pepper-value-1234", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tracker, err := identity.NewTrackingCodeDeriver(identity.DevTrackingCodeKey, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	RegisterIntakeRoutes(api, nil, hasher, tracker, ActorAuth{})
+
+	body := `{"intake_channel":"ECITIZEN","county_code":1,"narrative_text":"request advice"}`
+
+	// No idempotency key: rejected by validation before any write.
+	req := httptest.NewRequest("POST", "/api/v1/complaints/intake", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	if w.Code < 400 || w.Code >= 500 {
+		t.Fatalf("missing X-Idempotency-Key: got %d, want a 4xx: %s", w.Code, w.Body)
+	}
+
+	// Crisis is not an early-return path any more; with no database the handler fails closed.
+	req = httptest.NewRequest("POST", "/api/v1/complaints/intake", strings.NewReader(`{"intake_channel":"ECITIZEN","county_code":1,"narrative_text":"I want to die"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Idempotency-Key", "crisis-0001")
+	w = httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("crisis without a database: got %d, want 503: %s", w.Code, w.Body)
+	}
+
+	// A forged role header must not become the actor the route sees.
+	_ = auth
+	router2 := chi.NewMux()
+	router2.Use(StripActorHeaders)
+	var seen db.ActorClaims
+	router2.Get("/whoami", func(w http.ResponseWriter, r *http.Request) {
+		seen = actorFromContext(r.Context())
+		w.WriteHeader(http.StatusNoContent)
+	})
+	req = httptest.NewRequest("GET", "/whoami", nil)
+	req.Header.Set("X-Actor-Role", "SUPERVISOR")
+	req.Header.Set("X-Actor-Sub", "attacker")
+	w = httptest.NewRecorder()
+	router2.ServeHTTP(w, req)
+	if seen.Role != "" || seen.Subject != "" || req.Header.Get("X-Actor-Role") != "" {
+		t.Fatalf("forged X-Actor-* header influenced actor: %+v", seen)
 	}
 }

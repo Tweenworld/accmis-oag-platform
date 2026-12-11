@@ -1,6 +1,5 @@
-﻿import { openDB, type DBSchema, type IDBPDatabase } from "idb";
+import { openDB, type DBSchema, type IDBPDatabase } from "idb";
 import { api, callApi, intakeResponseSchema, type IntakeRequest } from "./api-client";
-import { getStaffToken, readTokenClaims } from "./access-token";
 
 /*
  * Offline walk-in queue for counter terminals (R15).
@@ -9,7 +8,8 @@ import { getStaffToken, readTokenClaims } from "./access-token";
  * - Only the fields the intake contract accepts are stored. No name, phone or ID number, which the
  *   API does not take anyway; the summary text is kept because it is the complaint itself.
  * - One X-Idempotency-Key UUID per record, reused on every retry.
- * - A record is deleted only after the server confirms it (2xx with a non-empty help_form_id).
+ * - A record is deleted only after the server confirms it (2xx with a server-issued case reference).
+ *   Intake needs no sign-in, so a queued record never waits for a token.
  * - Flushes are serialized across tabs with navigator.locks; other tabs are told about changes over
  *   a BroadcastChannel so every pending count stays in sync.
  */
@@ -23,7 +23,7 @@ const CHANNEL_NAME = "accmis-offline-walkin";
 export interface QueuedWalkIn {
   idempotencyKey: string;
   queuedAtIso: string;
-  intake: Omit<IntakeRequest, "complainant_id_hash">;
+  intake: IntakeRequest;
   attempts: number;
   /** Short status text, never response bodies or personal data. */
   lastError: string | null;
@@ -113,7 +113,8 @@ export function getOfflineCountServerSnapshot(): number {
 // ------------------------------------------------------------------ sync receipts
 export interface SyncReceipt {
   idempotencyKey: string;
-  helpFormId: string;
+  /** ACC/YYYY/NNNNN, issued by the server. */
+  caseReference: string;
   syncedAtIso: string;
 }
 
@@ -152,12 +153,10 @@ export async function enqueueWalkIn(
 
 export type FlushOutcome =
   | { status: "done"; synced: number; remaining: number }
-  | { status: "locked" | "no-token" | "offline" | "storage-error" };
+  | { status: "locked" | "offline" | "storage-error" };
 
 export async function flushOfflineQueue(options: { includeNeedsAttention: boolean }): Promise<FlushOutcome> {
   if (typeof navigator === "undefined" || !navigator.onLine) return { status: "offline" };
-  const token = getStaffToken();
-  if (token === null) return { status: "no-token" };
 
   const run = async (): Promise<FlushOutcome> => {
     let db: IDBPDatabase<QueueSchema>;
@@ -168,60 +167,50 @@ export async function flushOfflineQueue(options: { includeNeedsAttention: boolea
     } catch {
       return { status: "storage-error" };
     }
-    const complainantIdHash = readTokenClaims(token)?.complainantIdHash ?? null;
     let synced = 0;
 
     for (const item of items) {
       if (item.needsAttention && !options.includeNeedsAttention) continue;
 
-      if (complainantIdHash === null) {
-        // core-go takes the complainant identity from the token; without it the server returns 403.
-        await db.put(STORE, {
-          ...item,
-          attempts: item.attempts + 1,
-          lastError: "token has no complainant identity",
-          needsAttention: true,
-        });
-        continue;
-      }
-
       const result = await callApi(
         () =>
           api.POST("/api/v1/complaints/intake", {
-            body: { ...item.intake, complainant_id_hash: complainantIdHash },
-            headers: { "X-Idempotency-Key": item.idempotencyKey },
+            body: item.intake,
+            params: { header: { "X-Idempotency-Key": item.idempotencyKey } },
           }),
         intakeResponseSchema,
       );
 
-      if (result.ok && result.data.help_form_id !== "") {
+      if (result.ok) {
+        // The server stored it (a crisis flag never blocks storage); the same key replays the same reference.
         await db.delete(STORE, item.idempotencyKey);
         synced += 1;
         const receipt: SyncReceipt = {
           idempotencyKey: item.idempotencyKey,
-          helpFormId: result.data.help_form_id,
+          caseReference: result.data.acc_ref_number,
           syncedAtIso: new Date().toISOString(),
         };
         for (const listener of receiptListeners) listener(receipt);
         continue;
       }
 
-      let lastError = "crisis guard: not registered";
-      let needsAttention = true;
-      if (!result.ok) {
-        const failure = result.failure;
-        if (failure.kind === "network") {
-          lastError = "network";
-          needsAttention = false;
-        } else if (failure.kind === "schema") {
-          lastError = "unexpected response";
-        } else {
-          lastError = `HTTP ${failure.status}`;
-          needsAttention = failure.status >= 400 && failure.status < 500 && failure.status !== 408 && failure.status !== 429;
-        }
+      const failure = result.failure;
+      let lastError: string;
+      let needsAttention: boolean;
+      if (failure.kind === "network") {
+        lastError = "network";
+        needsAttention = false;
+      } else if (failure.kind === "schema") {
+        lastError = "unexpected response";
+        needsAttention = true;
+      } else {
+        lastError = `HTTP ${failure.status}`;
+        // 409: the same record is still being written by another request; retry later.
+        const transient = [408, 409, 429].includes(failure.status) || failure.status >= 500;
+        needsAttention = !transient;
       }
       await db.put(STORE, { ...item, attempts: item.attempts + 1, lastError, needsAttention });
-      if (!result.ok && result.failure.kind === "network") break; // connection dropped: stop for now
+      if (failure.kind === "network") break; // connection dropped: stop for now
     }
 
     await refreshCount();

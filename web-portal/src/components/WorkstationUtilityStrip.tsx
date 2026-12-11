@@ -1,21 +1,15 @@
 "use client";
 
 /*
- * Demo-only utility strip for the workstation: token bar and the agency simulator, both loaded
- * lazily from inside this client component so no public route ever pulls them in. Closed by
- * default. When demo mode is off the strip renders nothing at all — and the workstation layout
- * shows the sign-in notice instead of the working pages.
+ * Demo-only utility strip for the workstation: the agency simulator, loaded lazily from inside
+ * this client component so no public route ever pulls it in. Closed by default. When demo mode is
+ * off the strip renders nothing at all.
  */
 
 import dynamic from "next/dynamic";
 import { useLanguageChoice } from "../lib/language-preference";
 import { translate } from "../lib/i18n";
 import { DEMO_MODE } from "../lib/runtime-flags";
-
-const StaffTokenBar = dynamic(() => import("./StaffTokenBar").then((module) => module.StaffTokenBar), {
-  ssr: false,
-  loading: () => null,
-});
 
 const AgencySimulatorDrawer = dynamic(
   () => import("./AgencySimulatorDrawer").then((module) => module.AgencySimulatorDrawer),
@@ -33,7 +27,6 @@ export function WorkstationUtilityStrip() {
       </summary>
       <div className="mx-auto max-w-7xl space-y-3 px-4 pb-4 sm:px-6">
         <p className="text-sm text-ink-2">{translate(lang, "shell.demoToolsNote")}</p>
-        <StaffTokenBar />
         <AgencySimulatorDrawer />
       </div>
     </details>

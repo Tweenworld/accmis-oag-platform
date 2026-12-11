@@ -13,6 +13,10 @@ import (
 	"syscall"
 	"time"
 
+	appconfig "accmis-oag-platform/core-go/internal/config"
+	"accmis-oag-platform/core-go/internal/domain"
+	"accmis-oag-platform/core-go/internal/identity"
+	"accmis-oag-platform/core-go/internal/scorecard"
 	httptransport "accmis-oag-platform/core-go/internal/transport/http"
 	"accmis-oag-platform/core-go/internal/vaultconn"
 	"accmis-oag-platform/core-go/internal/vaultpb"
@@ -70,10 +74,48 @@ func loadGRPCCredentials() (credentials.TransportCredentials, error) {
 	}), nil
 }
 
+func runHealthcheck() int {
+	client := &http.Client{Timeout: 2 * time.Second}
+	addr := envOr("HTTP_LISTEN_ADDR", "0.0.0.0:8081")
+	port := "8081"
+	if idx := strings.LastIndex(addr, ":"); idx >= 0 && idx+1 < len(addr) {
+		port = addr[idx+1:]
+	}
+	resp, err := client.Get("http://127.0.0.1:" + port + "/readyz")
+	if err != nil {
+		return 1
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode == http.StatusOK {
+		return 0
+	}
+	return 1
+}
+
 func main() {
+	for _, arg := range os.Args[1:] {
+		if arg == "--healthcheck" {
+			os.Exit(runHealthcheck())
+		}
+	}
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	// Demo surfaces (personas, seeded certificates) must never exist on a production
+	// deployment. Fail before opening any connection so the misconfiguration is obvious.
+	if err := appconfig.EnforceDemoGuards(os.Getenv("ENV"), os.Getenv); err != nil {
+		logger.Error("startup guard failed", "err", err)
+		os.Exit(1)
+	}
+	if err := appconfig.EnforceSecretGuards(os.Getenv("ENV"), os.Getenv); err != nil {
+		logger.Error("startup secret guard failed", "err", err)
+		os.Exit(1)
+	}
+	if err := appconfig.EnforceIssuerGuards(os.Getenv("ENV"), os.Getenv("KEYCLOAK_ISSUER_URL"), os.Getenv("KEYCLOAK_JWKS_URL")); err != nil {
+		logger.Error("startup issuer guard failed", "err", err)
+		os.Exit(1)
+	}
 
 	dbURL := os.Getenv("DATABASE_URL")
 	if dbURL == "" {
@@ -139,6 +181,7 @@ func main() {
 	)
 	router := chi.NewMux()
 	router.Use(httptransport.StripActorHeaders)
+	router.Use(httptransport.LimitJSONRequestBody(httptransport.MaxJSONBodyBytesFromEnv()))
 	router.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"status":"ok","service":"accmis-core-go-api"}`))
@@ -160,8 +203,33 @@ func main() {
 		"KeycloakBearer": {Type: "http", Scheme: "bearer", BearerFormat: "JWT"},
 	}
 	api := humachi.New(router, config)
+	hasher, err := identity.NewComplainantHasherFromEnv(appconfig.IsProduction(os.Getenv("ENV")))
+	if err != nil {
+		logger.Error("complainant identity hasher", "err", err)
+		os.Exit(1)
+	}
+	tracker, err := identity.NewTrackingCodeDeriverFromEnv(appconfig.IsProduction(os.Getenv("ENV")))
+	if err != nil {
+		logger.Error("tracking code deriver", "err", err)
+		os.Exit(1)
+	}
+	go scorecard.Run(ctx, pool, 5*time.Minute, 30*time.Second)
+
+	demoMode := appconfig.Truthy(os.Getenv("DEMO_MODE")) && !appconfig.IsProduction(os.Getenv("ENV"))
+	ihadrWrapper, err := domain.NewIHADRWrapperFromEnv(os.Getenv("ENV"))
+	if err != nil {
+		logger.Error("ihadr key wrapper", "err", err)
+		os.Exit(1)
+	}
 	httptransport.RegisterRoutes(api, pool, auth)
+	httptransport.RegisterIntakeRoutes(api, pool, hasher, tracker, auth)
+	httptransport.RegisterPublicVerifyRoutes(api, pool, vaultClient)
+	httptransport.RegisterPublicTrackerRoutes(api, pool, tracker)
+	httptransport.RegisterExecutiveRoutes(api, pool, vaultClient, demoMode)
 	httptransport.RegisterVaultRoutes(api, pool, vaultClient, temporalClient, auth)
+	httptransport.RegisterSection53ServiceRoutes(api, pool, auth)
+	httptransport.RegisterAdvocateReplyRoutes(api, pool, vaultClient, auth)
+	httptransport.RegisterWorkbenchIHADRRoutes(api, pool, ihadrWrapper, auth)
 
 	srv := &http.Server{
 		Addr:              envOr("HTTP_LISTEN_ADDR", "0.0.0.0:8081"),

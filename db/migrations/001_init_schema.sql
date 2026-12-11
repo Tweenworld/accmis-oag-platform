@@ -1,6 +1,5 @@
 
 -- ACCMIS KERNEL SCHEMA — POSTGRESQL 18.7
--- Office of the Attorney General (OAG) — Advocates Complaints Commission (ACC)
 -- Enforces: uuidv7(), WITHOUT OVERLAPS, FORCE ROW LEVEL SECURITY, Append-Only Audit
 
 BEGIN;

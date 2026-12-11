@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 // ---------------------------------------------------------------------------------------------
-// Reference data (mirrors db/seed/003_kenya_baseline.sql and AGENTS.md R02 / R43)
+// Reference data (mirrors db/reference/003_kenya_baseline.sql and AGENTS.md R02 / R43)
 // ---------------------------------------------------------------------------------------------
 
 pub const KENYA_COUNTIES: [(i32, &str, &str); 47] = [

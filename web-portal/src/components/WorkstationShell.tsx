@@ -3,42 +3,38 @@
 /*
  * Workstation shell: /triage, /reply, /cases.
  *
- * It is a client component because the signed-in identity is an in-memory token (there is no
- * server session or BFF yet), so role, name and sign-out can only be resolved in the browser.
- * It renders `children` passed from the server layout, so page bodies stay Server Components where
- * they already were.
- *
- * Hiding a link is not access control: the API verifies the bearer token and role on every call,
- * and the workstation layout renders the sign-in notice when no sign-in method is available.
+ * The role and display name arrive as props from the server layout, which read them from the
+ * server-side session. Nothing here resolves identity, and hiding a link is not access control:
+ * every workstation page gates itself on the server and core-go re-checks the bearer token and
+ * role on every call.
  */
 
 import Link from "next/link";
-import { useSyncExternalStore, type ReactNode } from "react";
-import {
-  accmisRole,
-  clearStaffToken,
-  getServerStaffSession,
-  getStaffSession,
-  subscribeStaffSession,
-  type TokenClaims,
-} from "../lib/access-token";
+import { useRouter } from "next/navigation";
+import { useState, type ReactNode } from "react";
+import type { AccmisRole } from "../lib/server/roles";
 import { useLanguageChoice } from "../lib/language-preference";
 import { translate, type StringKey } from "../lib/i18n";
 import { WorkstationUtilityStrip } from "./WorkstationUtilityStrip";
 
-const NAV_BY_ROLE: Record<string, readonly { href: string; key: StringKey }[]> = {
-  CLERK: [{ href: "/triage", key: "nav.triage" }],
-  ADVOCATE: [{ href: "/reply", key: "nav.reply" }],
-  COUNSEL: [{ href: "/cases", key: "nav.cases" }],
-  PROSECUTOR: [{ href: "/cases", key: "nav.cases" }],
-  MEDIATOR: [{ href: "/cases", key: "nav.cases" }],
-  SUPERVISOR: [{ href: "/cases", key: "nav.cases" }],
-  COMMISSIONER: [{ href: "/cases", key: "nav.cases" }],
-  AUDITOR: [{ href: "/cases", key: "nav.cases" }],
-  ADMIN: [{ href: "/cases", key: "nav.cases" }],
+const ALL_CASES = { href: "/cases", key: "nav.cases" } as const;
+const ALL_TRIAGE = { href: "/triage", key: "nav.triage" } as const;
+const ALL_REPLY = { href: "/reply", key: "nav.reply" } as const;
+
+const NAV_BY_ROLE: Record<AccmisRole, readonly { href: string; key: StringKey }[]> = {
+  CITIZEN: [],
+  CLERK: [ALL_TRIAGE],
+  ADVOCATE: [ALL_REPLY],
+  COUNSEL: [ALL_CASES],
+  PROSECUTOR: [ALL_CASES],
+  MEDIATOR: [ALL_CASES],
+  SUPERVISOR: [ALL_CASES],
+  COMMISSIONER: [ALL_CASES],
+  AUDITOR: [ALL_CASES],
+  ADMIN: [ALL_TRIAGE, ALL_REPLY, ALL_CASES],
 };
 
-const ROLE_LABEL: Record<string, StringKey> = {
+const ROLE_LABEL: Record<AccmisRole, StringKey> = {
   CITIZEN: "shell.role.citizen",
   CLERK: "shell.role.clerk",
   COUNSEL: "shell.role.counsel",
@@ -51,18 +47,48 @@ const ROLE_LABEL: Record<string, StringKey> = {
   ADVOCATE: "shell.role.advocate",
 };
 
-function roleOf(claims: TokenClaims | null): string | null {
-  return claims === null ? null : accmisRole(claims);
-}
-
-export function WorkstationShell({ children }: { children: ReactNode }) {
+export function WorkstationShell({
+  role,
+  displayName,
+  isDemo,
+  children,
+}: {
+  role: AccmisRole;
+  displayName: string | null;
+  isDemo: boolean;
+  children: ReactNode;
+}) {
   const lang = useLanguageChoice();
-  const session = useSyncExternalStore(subscribeStaffSession, getStaffSession, getServerStaffSession);
+  const router = useRouter();
+  const [signingOut, setSigningOut] = useState(false);
+  const [signOutError, setSignOutError] = useState(false);
   const t = (key: StringKey, vars?: Record<string, string | number>) => translate(lang, key, vars);
 
-  const role = roleOf(session?.claims ?? null);
-  const links = role === null ? [] : (NAV_BY_ROLE[role] ?? []);
-  const roleKey = role === null ? null : (ROLE_LABEL[role] ?? null);
+  const links = NAV_BY_ROLE[role] ?? [];
+
+  const signOut = async () => {
+    setSigningOut(true);
+    setSignOutError(false);
+    try {
+      const response = await fetch("/api/auth/logout", {
+        method: "POST",
+        headers: { "X-Requested-With": "accmis-bff" },
+        credentials: "same-origin",
+      });
+      if (!response.ok) {
+        setSignOutError(true);
+        setSigningOut(false);
+        return;
+      }
+      // The server session has been destroyed; re-render from the server so no cached workstation
+      // view survives sign-out.
+      router.replace("/sign-in");
+      router.refresh();
+    } catch {
+      setSignOutError(true);
+      setSigningOut(false);
+    }
+  };
 
   return (
     <div className="flex min-h-screen flex-col bg-canvas">
@@ -81,7 +107,15 @@ export function WorkstationShell({ children }: { children: ReactNode }) {
           <p className="text-sm">
             <span className="font-semibold">{t("shell.workstation")}</span>
             <span aria-hidden="true"> · </span>
-            <span>{role === null ? t("shell.noSession") : t("shell.signedIn", { role: roleKey === null ? role : t(roleKey) })}</span>
+            <span>
+              {t("shell.signedIn", { role: t(ROLE_LABEL[role]) })}
+              {displayName !== null && (
+                <>
+                  <span aria-hidden="true"> · </span>
+                  <span>{displayName}</span>
+                </>
+              )}
+            </span>
           </p>
 
           <nav aria-label={t("shell.workstation")} className="ms-auto flex items-center gap-1">
@@ -94,25 +128,28 @@ export function WorkstationShell({ children }: { children: ReactNode }) {
                 {t(link.key)}
               </Link>
             ))}
-            {session === null ? (
-              <Link
-                href="/sign-in"
-                className="touch-target-aaa inline-flex items-center rounded-lg border border-white/50 px-3 text-sm font-semibold text-white"
-              >
-                {t("shell.signIn")}
-              </Link>
-            ) : (
-              <button
-                type="button"
-                onClick={() => clearStaffToken()}
-                className="touch-target-aaa inline-flex items-center rounded-lg border border-white/50 px-3 text-sm font-semibold text-white"
-              >
-                {t("shell.signOut")}
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => void signOut()}
+              disabled={signingOut}
+              className="touch-target-aaa inline-flex items-center rounded-lg border border-white/50 px-3 text-sm font-semibold text-white disabled:opacity-60"
+            >
+              {t("shell.signOut")}
+            </button>
           </nav>
         </div>
+        {signOutError && (
+          <p role="alert" className="mx-auto max-w-7xl px-4 pb-2 text-sm font-semibold text-white sm:px-6">
+            {t("shell.signOutFailed")}
+          </p>
+        )}
       </header>
+
+      {isDemo && (
+        <p role="note" data-print-hide className="border-b-2 border-dashed border-strong bg-elevated px-4 py-2 text-sm font-semibold text-ink sm:px-6">
+          {t("shell.demoSession")}
+        </p>
+      )}
 
       <WorkstationUtilityStrip />
 

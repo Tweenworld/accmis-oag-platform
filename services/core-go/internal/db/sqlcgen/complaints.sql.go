@@ -32,7 +32,7 @@ SELECT
 FROM complaint_allegations
 WHERE complaint_id = $1
 ON CONFLICT (complaint_id) WHERE soppec_code = 'NO_ACC_RESPONSE' DO NOTHING
-RETURNING allegation_id, complaint_id, count_number, soppec_code, claimed_currency, claimed_amount, ai_suggested_code, ai_confidence_score, respondent_plea_posture, respondent_reply_text, outcome_status, created_at
+RETURNING allegation_id, complaint_id, count_number, soppec_code, claimed_currency, claimed_amount, ai_suggested_code, ai_confidence_score, respondent_plea_posture, respondent_reply_text, outcome_status, created_at, is_demo
 `
 
 // Idempotently appends NO_ACC_RESPONSE when 14-day Section 53 deadline expires
@@ -52,6 +52,7 @@ func (q *Queries) AppendSection53ContemptCount(ctx context.Context, complaintID 
 		&i.RespondentReplyText,
 		&i.OutcomeStatus,
 		&i.CreatedAt,
+		&i.IsDemo,
 	)
 	return i, err
 }
@@ -86,29 +87,44 @@ INSERT INTO help_forms (
     narrative_text,
     narrative_language,
     narrative_embedding,
-    citizen_readback_confirmed_at
+    citizen_readback_confirmed_at,
+    complainant_pepper_key_version,
+    is_demo,
+    submitted_by_sub,
+    captured_at,
+    captured_by_claimed
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15
+    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
+    $16::smallint,
+    $17::boolean,
+    $18::varchar,
+    $19::timestamptz,
+    $20::varchar
 )
-RETURNING help_form_id, intake_channel, office_region_id, county_code, huduma_centre_code, complainant_id_hash, complainant_pii_enc, is_whistleblower_protected, whistleblower_token, is_pauperis_waiver_approved, ecitizen_waiver_voucher, is_vexatious_flagged, crisis_flag, narrative_text, narrative_language, narrative_embedding, citizen_readback_confirmed_at, converted_to_complaint, created_at
+RETURNING help_form_id, intake_channel, office_region_id, county_code, huduma_centre_code, complainant_id_hash, complainant_pii_enc, is_whistleblower_protected, whistleblower_token, is_pauperis_waiver_approved, ecitizen_waiver_voucher, is_vexatious_flagged, crisis_flag, narrative_text, narrative_language, narrative_embedding, citizen_readback_confirmed_at, converted_to_complaint, created_at, complainant_pepper_key_version, is_demo, submitted_by_sub, captured_at, captured_by_claimed
 `
 
 type CreateHelpFormParams struct {
-	IntakeChannel              string              `json:"intake_channel"`
-	OfficeRegionID             string              `json:"office_region_id"`
-	CountyCode                 pgtype.Int4         `json:"county_code"`
-	HudumaCentreCode           pgtype.Text         `json:"huduma_centre_code"`
-	ComplainantIDHash          string              `json:"complainant_id_hash"`
-	ComplainantPiiEnc          []byte              `json:"complainant_pii_enc"`
-	IsWhistleblowerProtected   bool                `json:"is_whistleblower_protected"`
-	WhistleblowerToken         pgtype.Text         `json:"whistleblower_token"`
-	IsPauperisWaiverApproved   bool                `json:"is_pauperis_waiver_approved"`
-	IsVexatiousFlagged         bool                `json:"is_vexatious_flagged"`
-	CrisisFlag                 string              `json:"crisis_flag"`
-	NarrativeText              string              `json:"narrative_text"`
-	NarrativeLanguage          string              `json:"narrative_language"`
-	NarrativeEmbedding         *pgvector_go.Vector `json:"narrative_embedding"`
-	CitizenReadbackConfirmedAt *time.Time          `json:"citizen_readback_confirmed_at"`
+	IntakeChannel               string              `json:"intake_channel"`
+	OfficeRegionID              string              `json:"office_region_id"`
+	CountyCode                  pgtype.Int4         `json:"county_code"`
+	HudumaCentreCode            pgtype.Text         `json:"huduma_centre_code"`
+	ComplainantIDHash           string              `json:"complainant_id_hash"`
+	ComplainantPiiEnc           []byte              `json:"complainant_pii_enc"`
+	IsWhistleblowerProtected    bool                `json:"is_whistleblower_protected"`
+	WhistleblowerToken          pgtype.Text         `json:"whistleblower_token"`
+	IsPauperisWaiverApproved    bool                `json:"is_pauperis_waiver_approved"`
+	IsVexatiousFlagged          bool                `json:"is_vexatious_flagged"`
+	CrisisFlag                  string              `json:"crisis_flag"`
+	NarrativeText               string              `json:"narrative_text"`
+	NarrativeLanguage           string              `json:"narrative_language"`
+	NarrativeEmbedding          *pgvector_go.Vector `json:"narrative_embedding"`
+	CitizenReadbackConfirmedAt  *time.Time          `json:"citizen_readback_confirmed_at"`
+	ComplainantPepperKeyVersion int16               `json:"complainant_pepper_key_version"`
+	IsDemo                      bool                `json:"is_demo"`
+	SubmittedBySub              pgtype.Text         `json:"submitted_by_sub"`
+	CapturedAt                  *time.Time          `json:"captured_at"`
+	CapturedByClaimed           pgtype.Text         `json:"captured_by_claimed"`
 }
 
 // ACCMIS TYPE-SAFE SQLC QUERIES — CORE INTAKE, TRIAGE, WORKBENCH & SCORECARD
@@ -130,6 +146,11 @@ func (q *Queries) CreateHelpForm(ctx context.Context, arg CreateHelpFormParams) 
 		arg.NarrativeLanguage,
 		arg.NarrativeEmbedding,
 		arg.CitizenReadbackConfirmedAt,
+		arg.ComplainantPepperKeyVersion,
+		arg.IsDemo,
+		arg.SubmittedBySub,
+		arg.CapturedAt,
+		arg.CapturedByClaimed,
 	)
 	var i HelpForm
 	err := row.Scan(
@@ -152,6 +173,11 @@ func (q *Queries) CreateHelpForm(ctx context.Context, arg CreateHelpFormParams) 
 		&i.CitizenReadbackConfirmedAt,
 		&i.ConvertedToComplaint,
 		&i.CreatedAt,
+		&i.ComplainantPepperKeyVersion,
+		&i.IsDemo,
+		&i.SubmittedBySub,
+		&i.CapturedAt,
+		&i.CapturedByClaimed,
 	)
 	return i, err
 }
@@ -234,7 +260,7 @@ func (q *Queries) FindHybridDuplicateComplaints(ctx context.Context, arg FindHyb
 }
 
 const getComplaintByAccRef = `-- name: GetComplaintByAccRef :one
-SELECT complaint_id, acc_ref_number, help_form_id, primary_advocate_id, assigned_counsel_id, coi_attestation_signed_at, office_region_id, county_code, current_state, security_tier, ethical_wall_panel_subs, incident_date, incident_age_years, fraud_concealment_pleaded, is_limitation_flagged, is_high_distress_case, master_docket_id, cluster_type, reopened_from_complaint_id, estate_representative_id_hash, estate_representative_pii_enc, parallel_police_ob, parallel_civil_suit, legacy_qr_barcode, legal_hold_active, complainant_csat_score, s53_notice_served_at, s53_response_deadline_at, closed_at, created_at, updated_at FROM complaints
+SELECT complaint_id, acc_ref_number, help_form_id, primary_advocate_id, assigned_counsel_id, coi_attestation_signed_at, office_region_id, county_code, current_state, security_tier, ethical_wall_panel_subs, incident_date, incident_age_years, fraud_concealment_pleaded, is_limitation_flagged, is_high_distress_case, master_docket_id, cluster_type, reopened_from_complaint_id, estate_representative_id_hash, estate_representative_pii_enc, parallel_police_ob, parallel_civil_suit, legacy_qr_barcode, legal_hold_active, complainant_csat_score, s53_notice_served_at, s53_response_deadline_at, closed_at, created_at, updated_at, is_demo, s53_service_method, s53_service_proof_ref, s53_service_recorded_by, s53_service_recorded_at, s53_response_days, tracking_key_version FROM complaints
 WHERE acc_ref_number = $1
 `
 
@@ -273,12 +299,19 @@ func (q *Queries) GetComplaintByAccRef(ctx context.Context, accRefNumber string)
 		&i.ClosedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.IsDemo,
+		&i.S53ServiceMethod,
+		&i.S53ServiceProofRef,
+		&i.S53ServiceRecordedBy,
+		&i.S53ServiceRecordedAt,
+		&i.S53ResponseDays,
+		&i.TrackingKeyVersion,
 	)
 	return i, err
 }
 
 const getComplaintByID = `-- name: GetComplaintByID :one
-SELECT complaint_id, acc_ref_number, help_form_id, primary_advocate_id, assigned_counsel_id, coi_attestation_signed_at, office_region_id, county_code, current_state, security_tier, ethical_wall_panel_subs, incident_date, incident_age_years, fraud_concealment_pleaded, is_limitation_flagged, is_high_distress_case, master_docket_id, cluster_type, reopened_from_complaint_id, estate_representative_id_hash, estate_representative_pii_enc, parallel_police_ob, parallel_civil_suit, legacy_qr_barcode, legal_hold_active, complainant_csat_score, s53_notice_served_at, s53_response_deadline_at, closed_at, created_at, updated_at FROM complaints
+SELECT complaint_id, acc_ref_number, help_form_id, primary_advocate_id, assigned_counsel_id, coi_attestation_signed_at, office_region_id, county_code, current_state, security_tier, ethical_wall_panel_subs, incident_date, incident_age_years, fraud_concealment_pleaded, is_limitation_flagged, is_high_distress_case, master_docket_id, cluster_type, reopened_from_complaint_id, estate_representative_id_hash, estate_representative_pii_enc, parallel_police_ob, parallel_civil_suit, legacy_qr_barcode, legal_hold_active, complainant_csat_score, s53_notice_served_at, s53_response_deadline_at, closed_at, created_at, updated_at, is_demo, s53_service_method, s53_service_proof_ref, s53_service_recorded_by, s53_service_recorded_at, s53_response_days, tracking_key_version FROM complaints
 WHERE complaint_id = $1
 `
 
@@ -317,12 +350,19 @@ func (q *Queries) GetComplaintByID(ctx context.Context, complaintID uuid.UUID) (
 		&i.ClosedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.IsDemo,
+		&i.S53ServiceMethod,
+		&i.S53ServiceProofRef,
+		&i.S53ServiceRecordedBy,
+		&i.S53ServiceRecordedAt,
+		&i.S53ResponseDays,
+		&i.TrackingKeyVersion,
 	)
 	return i, err
 }
 
 const getHelpFormByID = `-- name: GetHelpFormByID :one
-SELECT help_form_id, intake_channel, office_region_id, county_code, huduma_centre_code, complainant_id_hash, complainant_pii_enc, is_whistleblower_protected, whistleblower_token, is_pauperis_waiver_approved, ecitizen_waiver_voucher, is_vexatious_flagged, crisis_flag, narrative_text, narrative_language, narrative_embedding, citizen_readback_confirmed_at, converted_to_complaint, created_at FROM help_forms
+SELECT help_form_id, intake_channel, office_region_id, county_code, huduma_centre_code, complainant_id_hash, complainant_pii_enc, is_whistleblower_protected, whistleblower_token, is_pauperis_waiver_approved, ecitizen_waiver_voucher, is_vexatious_flagged, crisis_flag, narrative_text, narrative_language, narrative_embedding, citizen_readback_confirmed_at, converted_to_complaint, created_at, complainant_pepper_key_version, is_demo, submitted_by_sub, captured_at, captured_by_claimed FROM help_forms
 WHERE help_form_id = $1
 `
 
@@ -349,45 +389,81 @@ func (q *Queries) GetHelpFormByID(ctx context.Context, helpFormID uuid.UUID) (He
 		&i.CitizenReadbackConfirmedAt,
 		&i.ConvertedToComplaint,
 		&i.CreatedAt,
+		&i.ComplainantPepperKeyVersion,
+		&i.IsDemo,
+		&i.SubmittedBySub,
+		&i.CapturedAt,
+		&i.CapturedByClaimed,
 	)
 	return i, err
 }
 
 const getQuarterlyAccScorecard = `-- name: GetQuarterlyAccScorecard :one
-SELECT singleton_id, computed_at, active_running_files, walkin_counter_logs, total_help_forms_received, total_registered_complaints, cogs_requests_received, cogs_approved_count, cogs_denied_count, ifmis_reconciled_revenue_kes, ihadr_referred_count, ihadr_settled_count, ihadr_escalated_count, total_recovered_kes, dt_filings_count, dt_total_dispositions, dt_disposed_settled, dt_disposed_convicted, dt_disposed_withdrawn, dt_disposed_abated, dt_disposed_acquitted, active_suspensions_count, active_strikeoffs_count, outreach_events_count, outreach_students_reached, avg_citizen_csat_score FROM mv_quarterly_acc_scorecard
+SELECT
+    computed_at,
+    active_running_files,
+    walkin_counter_logs,
+    total_registered_complaints,
+    cogs_requests_received,
+    cogs_approved_count,
+    cogs_denied_count,
+    ihadr_referred_count,
+    ihadr_settled_count,
+    ihadr_escalated_count,
+    total_recovered_kes,
+    dt_filings_count,
+    dt_total_dispositions,
+    active_suspensions_count,
+    active_strikeoffs_count,
+    outreach_events_count,
+    outreach_students_reached
+FROM mv_quarterly_acc_scorecard
 WHERE singleton_id = 1
 `
 
-func (q *Queries) GetQuarterlyAccScorecard(ctx context.Context) (MvQuarterlyAccScorecard, error) {
+type GetQuarterlyAccScorecardRow struct {
+	ComputedAt                time.Time       `json:"computed_at"`
+	ActiveRunningFiles        int64           `json:"active_running_files"`
+	WalkinCounterLogs         int64           `json:"walkin_counter_logs"`
+	TotalRegisteredComplaints int64           `json:"total_registered_complaints"`
+	CogsRequestsReceived      int64           `json:"cogs_requests_received"`
+	CogsApprovedCount         int64           `json:"cogs_approved_count"`
+	CogsDeniedCount           int64           `json:"cogs_denied_count"`
+	IhadrReferredCount        int64           `json:"ihadr_referred_count"`
+	IhadrSettledCount         int64           `json:"ihadr_settled_count"`
+	IhadrEscalatedCount       int64           `json:"ihadr_escalated_count"`
+	TotalRecoveredKes         decimal.Decimal `json:"total_recovered_kes"`
+	DtFilingsCount            int64           `json:"dt_filings_count"`
+	DtTotalDispositions       int64           `json:"dt_total_dispositions"`
+	ActiveSuspensionsCount    int64           `json:"active_suspensions_count"`
+	ActiveStrikeoffsCount     int64           `json:"active_strikeoffs_count"`
+	OutreachEventsCount       int64           `json:"outreach_events_count"`
+	OutreachStudentsReached   int64           `json:"outreach_students_reached"`
+}
+
+// Explicit columns: avg_citizen_csat_score is NULL until the first CSAT reply and is
+// not part of the published 16-field scorecard, so it is not selected here.
+func (q *Queries) GetQuarterlyAccScorecard(ctx context.Context) (GetQuarterlyAccScorecardRow, error) {
 	row := q.db.QueryRow(ctx, getQuarterlyAccScorecard)
-	var i MvQuarterlyAccScorecard
+	var i GetQuarterlyAccScorecardRow
 	err := row.Scan(
-		&i.SingletonID,
 		&i.ComputedAt,
 		&i.ActiveRunningFiles,
 		&i.WalkinCounterLogs,
-		&i.TotalHelpFormsReceived,
 		&i.TotalRegisteredComplaints,
 		&i.CogsRequestsReceived,
 		&i.CogsApprovedCount,
 		&i.CogsDeniedCount,
-		&i.IfmisReconciledRevenueKes,
 		&i.IhadrReferredCount,
 		&i.IhadrSettledCount,
 		&i.IhadrEscalatedCount,
 		&i.TotalRecoveredKes,
 		&i.DtFilingsCount,
 		&i.DtTotalDispositions,
-		&i.DtDisposedSettled,
-		&i.DtDisposedConvicted,
-		&i.DtDisposedWithdrawn,
-		&i.DtDisposedAbated,
-		&i.DtDisposedAcquitted,
 		&i.ActiveSuspensionsCount,
 		&i.ActiveStrikeoffsCount,
 		&i.OutreachEventsCount,
 		&i.OutreachStudentsReached,
-		&i.AvgCitizenCsatScore,
 	)
 	return i, err
 }
@@ -400,11 +476,13 @@ INSERT INTO complaint_allegations (
     claimed_currency,
     claimed_amount,
     ai_suggested_code,
-    ai_confidence_score
+    ai_confidence_score,
+    is_demo
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, $7
+    $1, $2, $3, $4, $5, $6, $7,
+    $8::boolean
 )
-RETURNING allegation_id, complaint_id, count_number, soppec_code, claimed_currency, claimed_amount, ai_suggested_code, ai_confidence_score, respondent_plea_posture, respondent_reply_text, outcome_status, created_at
+RETURNING allegation_id, complaint_id, count_number, soppec_code, claimed_currency, claimed_amount, ai_suggested_code, ai_confidence_score, respondent_plea_posture, respondent_reply_text, outcome_status, created_at, is_demo
 `
 
 type InsertComplaintAllegationParams struct {
@@ -415,6 +493,7 @@ type InsertComplaintAllegationParams struct {
 	ClaimedAmount     decimal.Decimal     `json:"claimed_amount"`
 	AiSuggestedCode   pgtype.Text         `json:"ai_suggested_code"`
 	AiConfidenceScore decimal.NullDecimal `json:"ai_confidence_score"`
+	IsDemo            bool                `json:"is_demo"`
 }
 
 func (q *Queries) InsertComplaintAllegation(ctx context.Context, arg InsertComplaintAllegationParams) (ComplaintAllegation, error) {
@@ -426,6 +505,7 @@ func (q *Queries) InsertComplaintAllegation(ctx context.Context, arg InsertCompl
 		arg.ClaimedAmount,
 		arg.AiSuggestedCode,
 		arg.AiConfidenceScore,
+		arg.IsDemo,
 	)
 	var i ComplaintAllegation
 	err := row.Scan(
@@ -441,6 +521,7 @@ func (q *Queries) InsertComplaintAllegation(ctx context.Context, arg InsertCompl
 		&i.RespondentReplyText,
 		&i.OutcomeStatus,
 		&i.CreatedAt,
+		&i.IsDemo,
 	)
 	return i, err
 }
@@ -458,7 +539,7 @@ FROM staff_officers
 WHERE officer_id = $5
   AND keycloak_sub = current_setting('app.user_sub', true)
   AND role_code = 'MEDIATOR' AND is_active
-RETURNING note_id, complaint_id, mediator_officer_id, session_date, without_prejudice_notes_enc, settlement_offer_kes, session_outcome, created_at
+RETURNING note_id, complaint_id, mediator_officer_id, session_date, without_prejudice_notes_enc, settlement_offer_kes, session_outcome, created_at, is_demo, wrapped_dek, key_version, nonce, ciphertext, aad_sha256, created_by_sub
 `
 
 type InsertIHADRMediationNoteParams struct {
@@ -488,12 +569,19 @@ func (q *Queries) InsertIHADRMediationNote(ctx context.Context, arg InsertIHADRM
 		&i.SettlementOfferKes,
 		&i.SessionOutcome,
 		&i.CreatedAt,
+		&i.IsDemo,
+		&i.WrappedDek,
+		&i.KeyVersion,
+		&i.Nonce,
+		&i.Ciphertext,
+		&i.AadSha256,
+		&i.CreatedBySub,
 	)
 	return i, err
 }
 
 const listAllegationsByComplaint = `-- name: ListAllegationsByComplaint :many
-SELECT allegation_id, complaint_id, count_number, soppec_code, claimed_currency, claimed_amount, ai_suggested_code, ai_confidence_score, respondent_plea_posture, respondent_reply_text, outcome_status, created_at FROM complaint_allegations
+SELECT allegation_id, complaint_id, count_number, soppec_code, claimed_currency, claimed_amount, ai_suggested_code, ai_confidence_score, respondent_plea_posture, respondent_reply_text, outcome_status, created_at, is_demo FROM complaint_allegations
 WHERE complaint_id = $1
 ORDER BY count_number ASC
 `
@@ -520,6 +608,7 @@ func (q *Queries) ListAllegationsByComplaint(ctx context.Context, complaintID uu
 			&i.RespondentReplyText,
 			&i.OutcomeStatus,
 			&i.CreatedAt,
+			&i.IsDemo,
 		); err != nil {
 			return nil, err
 		}
@@ -562,7 +651,7 @@ func (q *Queries) ListCountyRawDistribution(ctx context.Context) ([]VCountyRawDi
 }
 
 const listIHADRNotesByComplaint = `-- name: ListIHADRNotesByComplaint :many
-SELECT note_id, complaint_id, mediator_officer_id, session_date, without_prejudice_notes_enc, settlement_offer_kes, session_outcome, created_at FROM ihadr_mediation_notes
+SELECT note_id, complaint_id, mediator_officer_id, session_date, without_prejudice_notes_enc, settlement_offer_kes, session_outcome, created_at, is_demo, wrapped_dek, key_version, nonce, ciphertext, aad_sha256, created_by_sub FROM ihadr_mediation_notes
 WHERE complaint_id = $1
 ORDER BY session_date DESC
 `
@@ -586,6 +675,13 @@ func (q *Queries) ListIHADRNotesByComplaint(ctx context.Context, complaintID uui
 			&i.SettlementOfferKes,
 			&i.SessionOutcome,
 			&i.CreatedAt,
+			&i.IsDemo,
+			&i.WrappedDek,
+			&i.KeyVersion,
+			&i.Nonce,
+			&i.Ciphertext,
+			&i.AadSha256,
+			&i.CreatedBySub,
 		); err != nil {
 			return nil, err
 		}
@@ -656,11 +752,31 @@ INSERT INTO complaints (
     is_high_distress_case,
     parallel_police_ob,
     parallel_civil_suit,
-    legacy_qr_barcode
+    legacy_qr_barcode,
+    is_demo,
+    tracking_key_version
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17
+    $1,
+    $2,
+    $3,
+    $4,
+    $5,
+    $6,
+    $7,
+    $8,
+    $9,
+    COALESCE($10::date, CURRENT_DATE),
+    $11,
+    $12,
+    $13,
+    $14,
+    $15,
+    $16,
+    $17,
+    $18::boolean,
+    $19::smallint
 )
-RETURNING complaint_id, acc_ref_number, help_form_id, primary_advocate_id, assigned_counsel_id, coi_attestation_signed_at, office_region_id, county_code, current_state, security_tier, ethical_wall_panel_subs, incident_date, incident_age_years, fraud_concealment_pleaded, is_limitation_flagged, is_high_distress_case, master_docket_id, cluster_type, reopened_from_complaint_id, estate_representative_id_hash, estate_representative_pii_enc, parallel_police_ob, parallel_civil_suit, legacy_qr_barcode, legal_hold_active, complainant_csat_score, s53_notice_served_at, s53_response_deadline_at, closed_at, created_at, updated_at
+RETURNING complaint_id, acc_ref_number, help_form_id, primary_advocate_id, assigned_counsel_id, coi_attestation_signed_at, office_region_id, county_code, current_state, security_tier, ethical_wall_panel_subs, incident_date, incident_age_years, fraud_concealment_pleaded, is_limitation_flagged, is_high_distress_case, master_docket_id, cluster_type, reopened_from_complaint_id, estate_representative_id_hash, estate_representative_pii_enc, parallel_police_ob, parallel_civil_suit, legacy_qr_barcode, legal_hold_active, complainant_csat_score, s53_notice_served_at, s53_response_deadline_at, closed_at, created_at, updated_at, is_demo, s53_service_method, s53_service_proof_ref, s53_service_recorded_by, s53_service_recorded_at, s53_response_days, tracking_key_version
 `
 
 type RegisterComplaintFromHelpFormParams struct {
@@ -681,6 +797,8 @@ type RegisterComplaintFromHelpFormParams struct {
 	ParallelPoliceOb        pgtype.Text     `json:"parallel_police_ob"`
 	ParallelCivilSuit       pgtype.Text     `json:"parallel_civil_suit"`
 	LegacyQrBarcode         pgtype.Text     `json:"legacy_qr_barcode"`
+	IsDemo                  bool            `json:"is_demo"`
+	TrackingKeyVersion      int16           `json:"tracking_key_version"`
 }
 
 func (q *Queries) RegisterComplaintFromHelpForm(ctx context.Context, arg RegisterComplaintFromHelpFormParams) (Complaint, error) {
@@ -702,6 +820,8 @@ func (q *Queries) RegisterComplaintFromHelpForm(ctx context.Context, arg Registe
 		arg.ParallelPoliceOb,
 		arg.ParallelCivilSuit,
 		arg.LegacyQrBarcode,
+		arg.IsDemo,
+		arg.TrackingKeyVersion,
 	)
 	var i Complaint
 	err := row.Scan(
@@ -736,6 +856,13 @@ func (q *Queries) RegisterComplaintFromHelpForm(ctx context.Context, arg Registe
 		&i.ClosedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.IsDemo,
+		&i.S53ServiceMethod,
+		&i.S53ServiceProofRef,
+		&i.S53ServiceRecordedBy,
+		&i.S53ServiceRecordedAt,
+		&i.S53ResponseDays,
+		&i.TrackingKeyVersion,
 	)
 	return i, err
 }
@@ -895,7 +1022,7 @@ SET coi_attestation_signed_at = NOW(),
     updated_at = NOW()
 WHERE complaint_id = $1
   AND assigned_counsel_id = $2
-RETURNING complaint_id, acc_ref_number, help_form_id, primary_advocate_id, assigned_counsel_id, coi_attestation_signed_at, office_region_id, county_code, current_state, security_tier, ethical_wall_panel_subs, incident_date, incident_age_years, fraud_concealment_pleaded, is_limitation_flagged, is_high_distress_case, master_docket_id, cluster_type, reopened_from_complaint_id, estate_representative_id_hash, estate_representative_pii_enc, parallel_police_ob, parallel_civil_suit, legacy_qr_barcode, legal_hold_active, complainant_csat_score, s53_notice_served_at, s53_response_deadline_at, closed_at, created_at, updated_at
+RETURNING complaint_id, acc_ref_number, help_form_id, primary_advocate_id, assigned_counsel_id, coi_attestation_signed_at, office_region_id, county_code, current_state, security_tier, ethical_wall_panel_subs, incident_date, incident_age_years, fraud_concealment_pleaded, is_limitation_flagged, is_high_distress_case, master_docket_id, cluster_type, reopened_from_complaint_id, estate_representative_id_hash, estate_representative_pii_enc, parallel_police_ob, parallel_civil_suit, legacy_qr_barcode, legal_hold_active, complainant_csat_score, s53_notice_served_at, s53_response_deadline_at, closed_at, created_at, updated_at, is_demo, s53_service_method, s53_service_proof_ref, s53_service_recorded_by, s53_service_recorded_at, s53_response_days, tracking_key_version
 `
 
 type SignCoIAttestationParams struct {
@@ -939,6 +1066,13 @@ func (q *Queries) SignCoIAttestation(ctx context.Context, arg SignCoIAttestation
 		&i.ClosedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.IsDemo,
+		&i.S53ServiceMethod,
+		&i.S53ServiceProofRef,
+		&i.S53ServiceRecordedBy,
+		&i.S53ServiceRecordedAt,
+		&i.S53ResponseDays,
+		&i.TrackingKeyVersion,
 	)
 	return i, err
 }
@@ -949,7 +1083,7 @@ SET respondent_plea_posture = $2,
     respondent_reply_text = $3
 WHERE allegation_id = $1
   AND complaint_id = $4
-RETURNING allegation_id, complaint_id, count_number, soppec_code, claimed_currency, claimed_amount, ai_suggested_code, ai_confidence_score, respondent_plea_posture, respondent_reply_text, outcome_status, created_at
+RETURNING allegation_id, complaint_id, count_number, soppec_code, claimed_currency, claimed_amount, ai_suggested_code, ai_confidence_score, respondent_plea_posture, respondent_reply_text, outcome_status, created_at, is_demo
 `
 
 type SubmitRespondentCountReplyParams struct {
@@ -980,6 +1114,7 @@ func (q *Queries) SubmitRespondentCountReply(ctx context.Context, arg SubmitResp
 		&i.RespondentReplyText,
 		&i.OutcomeStatus,
 		&i.CreatedAt,
+		&i.IsDemo,
 	)
 	return i, err
 }
@@ -994,7 +1129,7 @@ SET current_state = $2::varchar(32),
         ELSE closed_at
     END
 WHERE complaint_id = $1
-RETURNING complaint_id, acc_ref_number, help_form_id, primary_advocate_id, assigned_counsel_id, coi_attestation_signed_at, office_region_id, county_code, current_state, security_tier, ethical_wall_panel_subs, incident_date, incident_age_years, fraud_concealment_pleaded, is_limitation_flagged, is_high_distress_case, master_docket_id, cluster_type, reopened_from_complaint_id, estate_representative_id_hash, estate_representative_pii_enc, parallel_police_ob, parallel_civil_suit, legacy_qr_barcode, legal_hold_active, complainant_csat_score, s53_notice_served_at, s53_response_deadline_at, closed_at, created_at, updated_at
+RETURNING complaint_id, acc_ref_number, help_form_id, primary_advocate_id, assigned_counsel_id, coi_attestation_signed_at, office_region_id, county_code, current_state, security_tier, ethical_wall_panel_subs, incident_date, incident_age_years, fraud_concealment_pleaded, is_limitation_flagged, is_high_distress_case, master_docket_id, cluster_type, reopened_from_complaint_id, estate_representative_id_hash, estate_representative_pii_enc, parallel_police_ob, parallel_civil_suit, legacy_qr_barcode, legal_hold_active, complainant_csat_score, s53_notice_served_at, s53_response_deadline_at, closed_at, created_at, updated_at, is_demo, s53_service_method, s53_service_proof_ref, s53_service_recorded_by, s53_service_recorded_at, s53_response_days, tracking_key_version
 `
 
 type TransitionComplaintStateParams struct {
@@ -1037,6 +1172,13 @@ func (q *Queries) TransitionComplaintState(ctx context.Context, arg TransitionCo
 		&i.ClosedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.IsDemo,
+		&i.S53ServiceMethod,
+		&i.S53ServiceProofRef,
+		&i.S53ServiceRecordedBy,
+		&i.S53ServiceRecordedAt,
+		&i.S53ResponseDays,
+		&i.TrackingKeyVersion,
 	)
 	return i, err
 }

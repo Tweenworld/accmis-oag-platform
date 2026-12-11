@@ -161,7 +161,32 @@ func (a *StatutoryActivities) DispatchMultiChannelS53Notice(ctx context.Context,
 	if firstSuccessTime.IsZero() {
 		return time.Time{}, errors.New("no channel delivered the notice")
 	}
-	return firstSuccessTime, nil
+
+	// Persist the first confirmed service so the database deadline (trigger in
+	// 006_e2e_wiring.sql) and this workflow's timer use the same instant. On an
+	// activity retry the stored value wins, so the deadline never moves.
+	q := sqlcgen.New(a.Pool)
+	served, err := q.RecordSection53Service(ctx, sqlcgen.RecordSection53ServiceParams{
+		ServedAt:    firstSuccessTime,
+		ComplaintID: cid,
+	})
+	switch {
+	case err == nil && served.S53NoticeServedAt != nil:
+		return served.S53NoticeServedAt.UTC(), nil
+	case errors.Is(err, pgx.ErrNoRows):
+		existing, getErr := q.GetComplaintByID(ctx, cid)
+		if getErr != nil {
+			return time.Time{}, fmt.Errorf("read recorded s53 service: %w", getErr)
+		}
+		if existing.S53NoticeServedAt == nil {
+			return time.Time{}, errors.New("s53 service could not be recorded")
+		}
+		return existing.S53NoticeServedAt.UTC(), nil
+	case err != nil:
+		return time.Time{}, fmt.Errorf("record s53 service: %w", err)
+	default:
+		return time.Time{}, errors.New("s53 service could not be recorded")
+	}
 }
 
 func (a *StatutoryActivities) AppendSection53Contempt(ctx context.Context, complaintID string) error {

@@ -21,6 +21,7 @@ import { LanguageSwitcher } from "./LanguageSwitcher";
 
 const SECONDARY_LINKS = [
   { href: "/verify", key: "shell.verify" },
+  { href: "/track", key: "shell.track" },
   { href: "/kpis", key: "shell.scorecard" },
 ] as const;
 

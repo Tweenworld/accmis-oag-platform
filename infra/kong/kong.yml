@@ -5,6 +5,16 @@ services:
   - name: accmis-core-go-api
     url: http://core-go-api:8081
     routes:
+      - name: accmis-public-tracker
+        paths:
+          - /api/v1/public/complaints/track
+        strip_path: false
+        preserve_host: true
+        plugins:
+          - name: rate-limiting
+            config:
+              minute: 20
+              policy: local
       - name: accmis-api-v1
         paths:
           - /api/v1
