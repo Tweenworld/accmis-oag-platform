@@ -165,6 +165,29 @@ export interface ContractPaths {
       responses: { 200: Json<unknown>; 409: Problem; default: Problem };
     };
   };
+  /** workbench_ihadr.go: COUNSEL, MEDIATOR, SUPERVISOR; excludes ethical-wall files unless on panel. */
+  "/api/v1/workbench/cases": {
+    parameters: NoParams;
+    get: {
+      parameters: NoParams;
+      requestBody?: never;
+      responses: { 200: Json<unknown>; default: Problem };
+    };
+  };
+  /** workbench_ihadr.go: MEDIATOR/AUDITOR read, MEDIATOR write; uniform 403 for all other roles. */
+  "/api/v1/workbench/complaints/{complaintId}/ihadr-notes": {
+    parameters: NoParams;
+    get: {
+      parameters: Params<never, { complaintId: string }>;
+      requestBody?: never;
+      responses: { 200: Json<unknown>; default: Problem };
+    };
+    post: {
+      parameters: { query?: never; header: { "X-Idempotency-Key": string }; path: { complaintId: string }; cookie?: never };
+      requestBody: { content: { "application/json": components["schemas"]["IHADRNoteRequest"] } };
+      responses: { 201: Json<unknown>; default: Problem };
+    };
+  };
   /** advocate_reply.go: requires ADVOCATE (or ADMIN) role; scoped to advocate's P.105 roll. */
   "/api/v1/advocate/cases": {
     parameters: NoParams;
@@ -511,6 +534,44 @@ export function formatCentsToPlainDecimal(cents: bigint): string {
   const frac = (abs % 100n).toString().padStart(2, "0");
   return `${negative ? "-" : ""}${whole}.${frac}`;
 }
+
+export const workbenchCaseItemSchema = z.object({
+  complaint_id: z.string().uuid(),
+  acc_ref_number: z.string(),
+  current_state: z.string(),
+  security_tier: z.string(),
+  office_region_id: z.string(),
+  served_at: z.string().optional(),
+  section53_due_at: z.string().optional(),
+  coi_attestation_signed: z.boolean(),
+  respondent_name: z.string().optional(),
+  respondent_roll_number: z.string().optional(),
+  is_demo: z.boolean(),
+});
+export type WorkbenchCaseItem = z.infer<typeof workbenchCaseItemSchema>;
+
+export const workbenchCaseListSchema = z.object({
+  cases: z.array(workbenchCaseItemSchema),
+});
+
+export const ihadrNoteItemSchema = z.object({
+  note_id: z.string().uuid(),
+  complaint_id: z.string().uuid(),
+  mediator_officer_id: z.string().uuid(),
+  session_date: z.string(),
+  session_outcome: z.enum(["IN_PROGRESS", "SETTLED", "IMPASSE"]),
+  settlement_offer_kes: z.string().optional(),
+  note_text: z.string(),
+  key_version: z.string(),
+  created_by_sub: z.string(),
+  created_at: z.string(),
+  is_demo: z.boolean(),
+});
+export type IHADRNoteItem = z.infer<typeof ihadrNoteItemSchema>;
+
+export const ihadrNoteListSchema = z.object({
+  notes: z.array(ihadrNoteItemSchema),
+});
 
 export const advocateCaseSummarySchema = z.object({
   complaint_id: z.string().uuid(),

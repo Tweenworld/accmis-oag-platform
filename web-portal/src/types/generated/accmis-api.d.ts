@@ -527,6 +527,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/workbench/cases": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List workbench cases (COUNSEL, MEDIATOR, SUPERVISOR; excludes ethical-wall files unless caller is on panel) */
+        get: {
+            parameters: {
+                query?: {
+                    limit?: number;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Workbench case list */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            cases: components["schemas"]["WorkbenchCaseItem"][];
+                        };
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/workbench/complaints/{complaintId}/ihadr-notes": {
         parameters: {
             query?: never;
@@ -534,7 +574,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Read IHADR Without Prejudice notes (Kernel RLS enforced) (R06) */
+        /** Read and decrypt IHADR Without Prejudice notes (MEDIATOR and AUDITOR only; Kernel RLS enforced) (R06) */
         get: {
             parameters: {
                 query?: never;
@@ -546,19 +586,21 @@ export interface paths {
             };
             requestBody?: never;
             responses: {
-                /** @description Mediation notes (0 rows for non-mediators/non-auditors) */
+                /** @description Decrypted mediation notes (uniform 403 for non-mediators/non-auditors) */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
                     content: {
-                        "application/json": Record<string, never>[];
+                        "application/json": {
+                            notes: components["schemas"]["IHADRNoteItem"][];
+                        };
                     };
                 };
             };
         };
         put?: never;
-        /** Record IHADR Without Prejudice session note (MEDIATOR only) (R06) */
+        /** Record append-only envelope-encrypted IHADR note (MEDIATOR only) (R06) */
         post: {
             parameters: {
                 query?: never;
@@ -582,7 +624,7 @@ export interface paths {
                         [name: string]: unknown;
                     };
                     content: {
-                        "application/json": Record<string, never>;
+                        "application/json": components["schemas"]["IHADRNoteItem"];
                     };
                 };
             };
@@ -1380,10 +1422,45 @@ export interface components {
             ecitizen_payment_ref: string;
         };
         IHADRNoteRequest: {
-            without_prejudice_notes_enc_b64: string;
+            note_text: string;
             settlement_offer_kes?: components["schemas"]["DecimalMoney"];
             /** @enum {string} */
             session_outcome: "IN_PROGRESS" | "SETTLED" | "IMPASSE";
+        };
+        IHADRNoteItem: {
+            /** Format: uuid */
+            note_id: string;
+            /** Format: uuid */
+            complaint_id: string;
+            /** Format: uuid */
+            mediator_officer_id: string;
+            /** Format: date-time */
+            session_date: string;
+            /** @enum {string} */
+            session_outcome: "IN_PROGRESS" | "SETTLED" | "IMPASSE";
+            settlement_offer_kes?: components["schemas"]["DecimalMoney"];
+            note_text: string;
+            key_version: string;
+            created_by_sub: string;
+            /** Format: date-time */
+            created_at: string;
+            is_demo: boolean;
+        };
+        WorkbenchCaseItem: {
+            /** Format: uuid */
+            complaint_id: string;
+            acc_ref_number: string;
+            current_state: string;
+            security_tier: string;
+            office_region_id: string;
+            /** Format: date-time */
+            served_at?: string;
+            /** Format: date-time */
+            section53_due_at?: string;
+            coi_attestation_signed: boolean;
+            respondent_name?: string;
+            respondent_roll_number?: string;
+            is_demo: boolean;
         };
         RecoveryLedgerEntryRequest: {
             /** @enum {string} */

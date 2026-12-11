@@ -1,8 +1,19 @@
 "use client";
 
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
-import { AlertTriangle } from "lucide-react";
-import { api, batchApproveResponseSchema, callApi, describeFailure, recordServiceResponseSchema } from "../../../lib/api-client";
+import { AlertTriangle, Lock } from "lucide-react";
+import {
+  api,
+  batchApproveResponseSchema,
+  callApi,
+  describeFailure,
+  ihadrNoteItemSchema,
+  ihadrNoteListSchema,
+  recordServiceResponseSchema,
+  workbenchCaseListSchema,
+  type IHADRNoteItem,
+  type WorkbenchCaseItem,
+} from "../../../lib/api-client";
 import type { AccmisRole } from "../../../lib/server/roles";
 import { en, formatEat } from "../../../lib/i18n";
 import { StatusBadge } from "../../../components/StatusBadge";
@@ -11,6 +22,9 @@ import { TiledDLPViewer } from "../../../components/TiledDLPViewer";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const APPROVER_ROLES = new Set(["SUPERVISOR", "COMMISSIONER"]);
 const SERVICE_RECORDER_ROLES = new Set(["COUNSEL", "SUPERVISOR"]);
+const WORKBENCH_CASE_ROLES = new Set(["COUNSEL", "MEDIATOR", "SUPERVISOR"]);
+const IHADR_READ_ROLES = new Set(["MEDIATOR", "AUDITOR"]);
+const IHADR_WRITE_ROLES = new Set(["MEDIATOR"]);
 
 type Room = "case" | "privileged";
 type BatchResult = { ok: true; dispatched: number; failed: number; items: { id: string; ok: boolean; error: string }[] } | { ok: false; message: string };
@@ -31,6 +45,20 @@ export default function CounselWorkbenchPage({
   const [wormKey, setWormKey] = useState("");
   const [loaderErrors, setLoaderErrors] = useState<{ complaint?: string; worm?: string }>({});
   const [loaded, setLoaded] = useState<{ complaintId: string; wormKey: string } | null>(null);
+
+  // Workbench case selector + IHADR notes (role-gated).
+  const canListCases = WORKBENCH_CASE_ROLES.has(role);
+  const canReadIHADR = IHADR_READ_ROLES.has(role);
+  const canWriteIHADR = IHADR_WRITE_ROLES.has(role);
+
+  const [workbenchCases, setWorkbenchCases] = useState<WorkbenchCaseItem[]>([]);
+  const [casesError, setCasesError] = useState<string | null>(null);
+  const [ihadrNotes, setIhadrNotes] = useState<IHADRNoteItem[]>([]);
+  const [ihadrError, setIhadrError] = useState<string | null>(null);
+  const [ihadrOutcome, setIhadrOutcome] = useState<"IN_PROGRESS" | "SETTLED" | "IMPASSE">("IN_PROGRESS");
+  const [ihadrOfferKes, setIhadrOfferKes] = useState("");
+  const [ihadrIdemKey, setIhadrIdemKey] = useState(() => crypto.randomUUID());
+  const [savingIhadr, setSavingIhadr] = useState(false);
 
   // Two rooms, two separate text boxes: one note can never be written to both.
   const [room, setRoom] = useState<Room>("case");
@@ -70,6 +98,89 @@ export default function CounselWorkbenchPage({
     }
     roomHeadingRef.current?.focus();
   }, [room]);
+
+  useEffect(() => {
+    if (!canListCases) return undefined;
+    let active = true;
+    void callApi(() => api.GET("/api/v1/workbench/cases", {}), workbenchCaseListSchema).then((res) => {
+      if (!active) return;
+      if (!res.ok) {
+        setCasesError(describeFailure(res.failure));
+        return;
+      }
+      setCasesError(null);
+      setWorkbenchCases(res.data.cases);
+    });
+    return () => {
+      active = false;
+    };
+  }, [canListCases]);
+
+  useEffect(() => {
+    if (!canReadIHADR || room !== "privileged") return undefined;
+    const trimmed = complaintId.trim();
+    if (!UUID.test(trimmed)) return undefined;
+    let active = true;
+    void callApi(
+      () => api.GET("/api/v1/workbench/complaints/{complaintId}/ihadr-notes", { params: { path: { complaintId: trimmed } } }),
+      ihadrNoteListSchema,
+    ).then((res) => {
+      if (!active) return;
+      if (!res.ok) {
+        setIhadrError(describeFailure(res.failure));
+        return;
+      }
+      setIhadrError(null);
+      setIhadrNotes(res.data.notes);
+    });
+    return () => {
+      active = false;
+    };
+  }, [canReadIHADR, room, complaintId]);
+
+  const submitIHADRNote = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!canWriteIHADR) return;
+    setIhadrError(null);
+    const trimmedCid = complaintId.trim();
+    if (!UUID.test(trimmedCid)) {
+      setIhadrError(en("cases.errors.complaintId"));
+      return;
+    }
+    const text = mediationNote.trim();
+    if (text === "") {
+      setIhadrError("Write a mediation note before saving.");
+      return;
+    }
+    setSavingIhadr(true);
+    try {
+      const res = await callApi(
+        () =>
+          api.POST("/api/v1/workbench/complaints/{complaintId}/ihadr-notes", {
+            params: {
+              path: { complaintId: trimmedCid },
+              header: { "X-Idempotency-Key": ihadrIdemKey },
+            },
+            body: {
+              note_text: text,
+              session_outcome: ihadrOutcome,
+              ...(ihadrOfferKes.trim() !== "" ? { settlement_offer_kes: ihadrOfferKes.trim() } : {}),
+            },
+          }),
+        ihadrNoteItemSchema,
+      );
+      if (!res.ok) {
+        setIhadrError(describeFailure(res.failure));
+        return;
+      }
+      setIhadrNotes((prev) => [res.data, ...prev.filter((n) => n.note_id !== res.data.note_id)]);
+      setMediationNote("");
+      setIhadrOfferKes("");
+      setIhadrIdemKey(crypto.randomUUID());
+    } finally {
+      setSavingIhadr(false);
+    }
+  };
 
   const loadEvidence = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -180,6 +291,28 @@ export default function CounselWorkbenchPage({
         <p className="text-base text-ink-2">{en("cases.subtitle")}</p>
       </header>
 
+      {canListCases && (
+        <section className="space-y-2 rounded-xl border border-hairline bg-surface p-4">
+          <label htmlFor={`${ids}-case-select`} className="block text-sm font-semibold">
+            Workbench cases
+          </label>
+          {casesError && <p className="text-sm font-semibold text-crimson">{casesError}</p>}
+          <select
+            id={`${ids}-case-select`}
+            value={UUID.test(complaintId.trim()) ? complaintId.trim() : ""}
+            onChange={(event) => setComplaintId(event.target.value)}
+            className={inputClass}
+          >
+            <option value="">Select a case…</option>
+            {workbenchCases.map((c) => (
+              <option key={c.complaint_id} value={c.complaint_id}>
+                {c.acc_ref_number} · {c.current_state} · {c.security_tier}
+              </option>
+            ))}
+          </select>
+        </section>
+      )}
+
       <form onSubmit={loadEvidence} noValidate className="grid gap-3 rounded-xl border border-hairline bg-surface p-4 md:grid-cols-[1fr_1fr_auto] md:items-end">
         <div className="space-y-1">
           <label htmlFor={`${ids}-complaint`} className="block text-sm font-semibold">
@@ -235,43 +368,84 @@ export default function CounselWorkbenchPage({
           <section
             aria-labelledby={`${ids}-room`}
             className={`space-y-3 rounded-xl p-5 motion-safe:transition-colors motion-safe:duration-200 ${
-              room === "privileged" ? "border-2 border-amber bg-amber-tint" : "border border-hairline bg-surface"
+              canReadIHADR && room === "privileged" ? "border-2 border-amber bg-amber-tint" : "border border-hairline bg-surface"
             }`}
           >
             <div className="flex flex-wrap items-center justify-between gap-3">
               <h2 id={`${ids}-room`} ref={roomHeadingRef} tabIndex={-1} data-focus-heading className="text-lg font-bold">
-                {room === "privileged" ? en("status.privileged") : en("cases.room.case")}
+                {canReadIHADR && room === "privileged" ? en("status.privileged") : en("cases.room.case")}
               </h2>
-              <button type="button" onClick={() => switchRoom(room === "case" ? "privileged" : "case")} className={secondaryButton}>
-                {room === "case" ? en("cases.room.enter") : en("cases.room.leave")}
-              </button>
+              {canReadIHADR && (
+                <button type="button" onClick={() => switchRoom(room === "case" ? "privileged" : "case")} className={secondaryButton}>
+                  {room === "case" ? en("cases.room.enter") : en("cases.room.leave")}
+                </button>
+              )}
             </div>
 
-            {room === "privileged" ? (
+            {canReadIHADR && room === "privileged" ? (
               <>
                 {/* Persistent label: icon + text + amber, never colour alone. */}
                 <StatusBadge state="privileged" label={en("status.privileged")} />
-                <p className="text-sm">{en("cases.room.backendNote")}</p>
-                <label htmlFor={`${ids}-mediation`} className="block text-sm font-semibold">
-                  {en("cases.mediationNote")}
-                </label>
-                <textarea
-                  id={`${ids}-mediation`}
-                  rows={5}
-                  value={mediationNote}
-                  onChange={(event) => setMediationNote(event.target.value)}
-                  aria-describedby={`${ids}-mediation-note`}
-                  className="w-full rounded-lg border border-amber bg-surface p-3 text-sm"
-                />
-                <button type="button" disabled aria-describedby={`${ids}-mediation-note`} className={disabledSave}>
-                  {en("cases.saveMediation")}
-                </button>
-                <p id={`${ids}-mediation-note`} className="text-sm">
-                  {en("cases.mediationUnavailable")}
-                </p>
+                {ihadrError && <p role="alert" className="text-sm font-semibold text-crimson">{ihadrError}</p>}
+                {canWriteIHADR && (
+                  <form onSubmit={(event) => void submitIHADRNote(event)} noValidate className="space-y-3">
+                    <label htmlFor={`${ids}-mediation`} className="block text-sm font-semibold">
+                      {en("cases.mediationNote")}
+                    </label>
+                    <textarea
+                      id={`${ids}-mediation`}
+                      rows={4}
+                      value={mediationNote}
+                      onChange={(event) => setMediationNote(event.target.value)}
+                      className="w-full rounded-lg border border-amber bg-surface p-3 text-sm"
+                    />
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <select
+                        aria-label="Session outcome"
+                        value={ihadrOutcome}
+                        onChange={(event) => setIhadrOutcome(event.target.value as "IN_PROGRESS" | "SETTLED" | "IMPASSE")}
+                        className={inputClass}
+                      >
+                        <option value="IN_PROGRESS">IN_PROGRESS</option>
+                        <option value="SETTLED">SETTLED</option>
+                        <option value="IMPASSE">IMPASSE</option>
+                      </select>
+                      <input
+                        type="text"
+                        aria-label="Settlement offer (KES, optional)"
+                        placeholder="Settlement offer KES (optional)"
+                        value={ihadrOfferKes}
+                        onChange={(event) => setIhadrOfferKes(event.target.value)}
+                        className={`${inputClass} font-mono`}
+                      />
+                    </div>
+                    <button type="submit" disabled={savingIhadr} className={disabledSave}>
+                      {savingIhadr ? "Saving…" : en("cases.saveMediation")}
+                    </button>
+                  </form>
+                )}
+                {ihadrNotes.length > 0 && (
+                  <ul className="space-y-2 pt-2">
+                    {ihadrNotes.map((n) => (
+                      <li key={n.note_id} className="rounded-lg border border-amber bg-surface p-3 text-sm space-y-1">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-2">
+                          <span className="font-semibold">{n.session_outcome}</span>
+                          <span className="font-mono">{formatEat(n.created_at) ?? n.created_at} EAT</span>
+                        </div>
+                        <p className="whitespace-pre-wrap">{n.note_text}</p>
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </>
             ) : (
               <>
+                {!canReadIHADR && (
+                  <div className="flex items-center gap-2 rounded-lg border border-hairline bg-canvas p-3 text-sm text-ink-2">
+                    <Lock aria-hidden="true" className="h-4 w-4 shrink-0" />
+                    <span>Restricted</span>
+                  </div>
+                )}
                 <label htmlFor={`${ids}-case-note`} className="block text-sm font-semibold">
                   {en("cases.caseNote")}
                 </label>
