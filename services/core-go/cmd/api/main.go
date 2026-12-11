@@ -14,6 +14,7 @@ import (
 	"time"
 
 	appconfig "accmis-oag-platform/core-go/internal/config"
+	"accmis-oag-platform/core-go/internal/domain"
 	"accmis-oag-platform/core-go/internal/identity"
 	"accmis-oag-platform/core-go/internal/scorecard"
 	httptransport "accmis-oag-platform/core-go/internal/transport/http"
@@ -215,6 +216,11 @@ func main() {
 	go scorecard.Run(ctx, pool, 5*time.Minute, 30*time.Second)
 
 	demoMode := appconfig.Truthy(os.Getenv("DEMO_MODE")) && !appconfig.IsProduction(os.Getenv("ENV"))
+	ihadrWrapper, err := domain.NewIHADRWrapperFromEnv(os.Getenv("ENV"))
+	if err != nil {
+		logger.Error("ihadr key wrapper", "err", err)
+		os.Exit(1)
+	}
 	httptransport.RegisterRoutes(api, pool, auth)
 	httptransport.RegisterIntakeRoutes(api, pool, hasher, tracker, auth)
 	httptransport.RegisterPublicVerifyRoutes(api, pool, vaultClient)
@@ -223,6 +229,7 @@ func main() {
 	httptransport.RegisterVaultRoutes(api, pool, vaultClient, temporalClient, auth)
 	httptransport.RegisterSection53ServiceRoutes(api, pool, auth)
 	httptransport.RegisterAdvocateReplyRoutes(api, pool, vaultClient, auth)
+	httptransport.RegisterWorkbenchIHADRRoutes(api, pool, ihadrWrapper, auth)
 
 	srv := &http.Server{
 		Addr:              envOr("HTTP_LISTEN_ADDR", "0.0.0.0:8081"),

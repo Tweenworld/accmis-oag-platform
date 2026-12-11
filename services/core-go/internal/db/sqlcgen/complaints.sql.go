@@ -539,7 +539,7 @@ FROM staff_officers
 WHERE officer_id = $5
   AND keycloak_sub = current_setting('app.user_sub', true)
   AND role_code = 'MEDIATOR' AND is_active
-RETURNING note_id, complaint_id, mediator_officer_id, session_date, without_prejudice_notes_enc, settlement_offer_kes, session_outcome, created_at, is_demo
+RETURNING note_id, complaint_id, mediator_officer_id, session_date, without_prejudice_notes_enc, settlement_offer_kes, session_outcome, created_at, is_demo, wrapped_dek, key_version, nonce, ciphertext, aad_sha256, created_by_sub
 `
 
 type InsertIHADRMediationNoteParams struct {
@@ -570,6 +570,12 @@ func (q *Queries) InsertIHADRMediationNote(ctx context.Context, arg InsertIHADRM
 		&i.SessionOutcome,
 		&i.CreatedAt,
 		&i.IsDemo,
+		&i.WrappedDek,
+		&i.KeyVersion,
+		&i.Nonce,
+		&i.Ciphertext,
+		&i.AadSha256,
+		&i.CreatedBySub,
 	)
 	return i, err
 }
@@ -645,7 +651,7 @@ func (q *Queries) ListCountyRawDistribution(ctx context.Context) ([]VCountyRawDi
 }
 
 const listIHADRNotesByComplaint = `-- name: ListIHADRNotesByComplaint :many
-SELECT note_id, complaint_id, mediator_officer_id, session_date, without_prejudice_notes_enc, settlement_offer_kes, session_outcome, created_at, is_demo FROM ihadr_mediation_notes
+SELECT note_id, complaint_id, mediator_officer_id, session_date, without_prejudice_notes_enc, settlement_offer_kes, session_outcome, created_at, is_demo, wrapped_dek, key_version, nonce, ciphertext, aad_sha256, created_by_sub FROM ihadr_mediation_notes
 WHERE complaint_id = $1
 ORDER BY session_date DESC
 `
@@ -670,6 +676,12 @@ func (q *Queries) ListIHADRNotesByComplaint(ctx context.Context, complaintID uui
 			&i.SessionOutcome,
 			&i.CreatedAt,
 			&i.IsDemo,
+			&i.WrappedDek,
+			&i.KeyVersion,
+			&i.Nonce,
+			&i.Ciphertext,
+			&i.AadSha256,
+			&i.CreatedBySub,
 		); err != nil {
 			return nil, err
 		}

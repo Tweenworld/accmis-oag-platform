@@ -260,6 +260,12 @@ type IhadrMediationNote struct {
 	SessionOutcome           string              `json:"session_outcome"`
 	CreatedAt                time.Time           `json:"created_at"`
 	IsDemo                   bool                `json:"is_demo"`
+	WrappedDek               pgtype.Text         `json:"wrapped_dek"`
+	KeyVersion               pgtype.Text         `json:"key_version"`
+	Nonce                    []byte              `json:"nonce"`
+	Ciphertext               []byte              `json:"ciphertext"`
+	AadSha256                pgtype.Text         `json:"aad_sha256"`
+	CreatedBySub             pgtype.Text         `json:"created_by_sub"`
 }
 
 type KenyaCounty struct {

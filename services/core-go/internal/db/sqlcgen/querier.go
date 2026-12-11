@@ -30,6 +30,7 @@ type Querier interface {
 	// Detects potential duplicate or mass-victim syndicate filings via exact identity hash
 	// or BGE-M3 pgvector cosine similarity > 0.82 within a rolling window
 	FindHybridDuplicateComplaints(ctx context.Context, arg FindHybridDuplicateComplaintsParams) ([]FindHybridDuplicateComplaintsRow, error)
+	GetActiveStaffOfficerBySub(ctx context.Context, keycloakSub string) (GetActiveStaffOfficerBySubRow, error)
 	GetAdvocateCase(ctx context.Context, arg GetAdvocateCaseParams) (GetAdvocateCaseRow, error)
 	// Single-round-trip indexed evaluation for Constitution Art. 47 & High Court s.62 stays (R09, R21)
 	GetAdvocateCoGSClearanceFacts(ctx context.Context, advocateID uuid.UUID) (GetAdvocateCoGSClearanceFactsRow, error)
@@ -42,6 +43,7 @@ type Querier interface {
 	GetCoGSVerificationBySerial(ctx context.Context, certificateSerial string) (GetCoGSVerificationBySerialRow, error)
 	GetComplaintByAccRef(ctx context.Context, accRefNumber string) (Complaint, error)
 	GetComplaintByID(ctx context.Context, complaintID uuid.UUID) (Complaint, error)
+	GetComplaintForIHADRNote(ctx context.Context, complaintID uuid.UUID) (GetComplaintForIHADRNoteRow, error)
 	// =============================================================================
 	// SLICE 1 TASK C: PUBLIC CASE TRACKER
 	// =============================================================================
@@ -64,11 +66,13 @@ type Querier interface {
 	GetQuarterlyAccScorecardDemo(ctx context.Context) (MvQuarterlyAccScorecardDemo, error)
 	GetS53ResponseWindowDays(ctx context.Context) (int32, error)
 	GetSafeHarborMonthsRange(ctx context.Context) (GetSafeHarborMonthsRangeRow, error)
+	HasOfficerConflictWithFirm(ctx context.Context, arg HasOfficerConflictWithFirmParams) (bool, error)
 	// version, submitted_at, is_late and is_demo are overwritten by trg_prepare_advocate_reply.
 	InsertAdvocateReply(ctx context.Context, arg InsertAdvocateReplyParams) (InsertAdvocateReplyRow, error)
 	InsertAuditMerkleLog(ctx context.Context, arg InsertAuditMerkleLogParams) (AuditMerkleLog, error)
 	InsertCoGSRequest(ctx context.Context, arg InsertCoGSRequestParams) (CogsRequest, error)
 	InsertComplaintAllegation(ctx context.Context, arg InsertComplaintAllegationParams) (ComplaintAllegation, error)
+	InsertEncryptedIHADRNote(ctx context.Context, arg InsertEncryptedIHADRNoteParams) (InsertEncryptedIHADRNoteRow, error)
 	// Executed inside WithRLSContext(MEDIATOR) — Kernel RLS blocks non-mediators
 	InsertIHADRMediationNote(ctx context.Context, arg InsertIHADRMediationNoteParams) (IhadrMediationNote, error)
 	InsertNotificationServiceLog(ctx context.Context, arg InsertNotificationServiceLogParams) (NotificationServiceLog, error)
@@ -91,6 +95,7 @@ type Querier interface {
 	ListCountyCellsForScrub(ctx context.Context) ([]VCountyRawDistribution, error)
 	ListCountyCellsForScrubDemo(ctx context.Context) ([]VCountyRawDistributionDemo, error)
 	ListCountyRawDistribution(ctx context.Context) ([]VCountyRawDistribution, error)
+	ListEncryptedIHADRNotes(ctx context.Context, complaintID uuid.UUID) ([]ListEncryptedIHADRNotesRow, error)
 	// Returns 0 rows if app.user_role is PROSECUTOR/COUNSEL/CLERK due to FORCE ROW LEVEL SECURITY
 	ListIHADRNotesByComplaint(ctx context.Context, complaintID uuid.UUID) ([]IhadrMediationNote, error)
 	ListPendingOutboxEvents(ctx context.Context, batchSize int32) ([]Outbox, error)
@@ -98,6 +103,7 @@ type Querier interface {
 	ListSoppecCategoryBreakdown(ctx context.Context) ([]VSoppecCategoryBreakdown, error)
 	ListSoppecCellsForScrub(ctx context.Context) ([]ListSoppecCellsForScrubRow, error)
 	ListSoppecCellsForScrubDemo(ctx context.Context) ([]ListSoppecCellsForScrubDemoRow, error)
+	ListWorkbenchCases(ctx context.Context, arg ListWorkbenchCasesParams) ([]ListWorkbenchCasesRow, error)
 	// Read clearance in a subsequent statement so it sees writers that committed while this waited.
 	LockCoGSClearanceInputs(ctx context.Context, advocateID uuid.UUID) error
 	MarkHelpFormConverted(ctx context.Context, helpFormID uuid.UUID) error
